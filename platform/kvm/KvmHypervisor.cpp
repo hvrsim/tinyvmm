@@ -114,7 +114,7 @@ void KvmHypervisor::configureCpuid(int vcpuFd)
         throwErrno("KVM_SET_CPUID2");
 }
 
-std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus, const VcpuConfig& config)
+std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config)
 {
     int vcpuFd = ::ioctl(m_vmFd, KVM_CREATE_VCPU, 0);
     if (vcpuFd < 0)
@@ -122,7 +122,7 @@ std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus, const VcpuConfig& 
 
     configureCpuid(vcpuFd);
 
-    return KvmVcpu::create(vcpuFd, m_vcpuMmapSize, ioBus, config);
+    return KvmVcpu::create(vcpuFd, m_vcpuMmapSize, ioBus, mmioBus, config);
 }
 
 } // namespace tinyvmm

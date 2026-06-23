@@ -2,6 +2,7 @@
 
 #include "core/GuestExit.h"
 #include "core/IoBus.h"
+#include "core/MmioBus.h"
 
 #include <linux/kvm.h>
 #include <sys/ioctl.h>
@@ -36,7 +37,7 @@ bool traceEnabled()
 
 } // namespace
 
-std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, const VcpuConfig& config)
+std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config)
 {
     void* mapping = ::mmap(nullptr, mmapSize, PROT_READ | PROT_WRITE, MAP_SHARED, vcpuFd, 0);
     if (mapping == MAP_FAILED) {
@@ -44,7 +45,7 @@ std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& i
         throwErrno("mmap(kvm_run)");
     }
 
-    std::unique_ptr<KvmVcpu> vcpu(new KvmVcpu(vcpuFd, mmapSize, static_cast<::kvm_run*>(mapping), ioBus));
+    std::unique_ptr<KvmVcpu> vcpu(new KvmVcpu(vcpuFd, mmapSize, static_cast<::kvm_run*>(mapping), ioBus, mmioBus));
 
     switch (config.bootMode) {
     case CpuBootMode::FlatRealMode:
@@ -62,11 +63,12 @@ std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& i
     return vcpu;
 }
 
-KvmVcpu::KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus)
+KvmVcpu::KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus)
     : m_vcpuFd(vcpuFd)
     , m_mmapSize(mmapSize)
     , m_run(run)
     , m_ioBus(ioBus)
+    , m_mmioBus(mmioBus)
 {
 }
 
@@ -197,14 +199,21 @@ void KvmVcpu::run()
                 }
                 break;
             }
-            case KVM_EXIT_MMIO:
-                // Reads of unmapped MMIO return all-ones (e.g. absent PCI devices
-                // read as vendor 0xFFFF); writes are dropped. Guest writes into the
-                // read-only firmware (flash probes) also surface here and are
-                // ignored, which puts OVMF into emulated-variable mode.
-                if (!m_run->mmio.is_write)
-                    std::memset(m_run->mmio.data, 0xff, m_run->mmio.len);
+            case KVM_EXIT_MMIO: {
+                std::uint64_t value = 0;
+                if (m_run->mmio.is_write) {
+                    std::memcpy(&value, m_run->mmio.data, m_run->mmio.len);
+                    if (!m_mmioBus.tryWrite(m_run->mmio.phys_addr, m_run->mmio.len, value)) {
+                        // Unhandled MMIO write (e.g. read-only firmware flash
+                        // probe) is dropped.
+                    }
+                } else {
+                    if (!m_mmioBus.tryRead(m_run->mmio.phys_addr, m_run->mmio.len, value))
+                        value = ~std::uint64_t { 0 }; // Absent device reads as all-ones.
+                    std::memcpy(m_run->mmio.data, &value, m_run->mmio.len);
+                }
                 break;
+            }
             case KVM_EXIT_HLT:
                 return;
             case KVM_EXIT_SHUTDOWN:

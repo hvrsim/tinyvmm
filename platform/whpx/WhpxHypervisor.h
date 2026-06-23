@@ -16,7 +16,7 @@ public:
 
     [[nodiscard]] std::string_view name() const override { return "WHPX"; }
     void mapMemory(const MemoryRegion& region) override;
-    [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus, const VcpuConfig& config) override;
+    [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config) override;
 };
 
 } // namespace tinyvmm

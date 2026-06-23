@@ -21,7 +21,7 @@ public:
     [[nodiscard]] std::string_view name() const override { return "KVM"; }
     void createInterruptController() override;
     void mapMemory(const MemoryRegion& region) override;
-    [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus, const VcpuConfig& config) override;
+    [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config) override;
 
 private:
     KvmHypervisor(int kvmFd, int vmFd, std::size_t vcpuMmapSize);

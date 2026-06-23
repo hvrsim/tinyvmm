@@ -28,7 +28,7 @@ void NullHypervisor::mapMemory(const MemoryRegion&)
 {
 }
 
-std::unique_ptr<Vcpu> NullHypervisor::createVcpu(IoBus&, const VcpuConfig&)
+std::unique_ptr<Vcpu> NullHypervisor::createVcpu(IoBus&, MmioBus&, const VcpuConfig&)
 {
     return std::make_unique<NullVcpu>();
 }

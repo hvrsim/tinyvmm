@@ -18,7 +18,7 @@ void WhpxHypervisor::mapMemory(const MemoryRegion&)
 {
 }
 
-std::unique_ptr<Vcpu> WhpxHypervisor::createVcpu(IoBus&, const VcpuConfig&)
+std::unique_ptr<Vcpu> WhpxHypervisor::createVcpu(IoBus&, MmioBus&, const VcpuConfig&)
 {
     throw std::runtime_error("WHPX backend is not yet implemented");
 }

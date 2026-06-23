@@ -10,12 +10,13 @@ struct kvm_run;
 namespace tinyvmm {
 
 class IoBus;
+class MmioBus;
 
 // A KVM-backed virtual CPU. run() executes the guest with KVM_RUN and forwards
 // trapped port I/O to the IoBus until the guest issues a HLT.
 class KvmVcpu final : public Vcpu {
 public:
-    static std::unique_ptr<Vcpu> create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, const VcpuConfig& config);
+    static std::unique_ptr<Vcpu> create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config);
     ~KvmVcpu() override;
 
     KvmVcpu(const KvmVcpu&) = delete;
@@ -24,7 +25,7 @@ public:
     void run() override;
 
 private:
-    KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus);
+    KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus);
 
     void resetToRealMode();
     void setupPvh(std::uint64_t entryPoint, std::uint64_t bootInfoAddress);
@@ -34,6 +35,7 @@ private:
     std::size_t m_mmapSize { 0 };
     ::kvm_run* m_run { nullptr };
     IoBus& m_ioBus;
+    MmioBus& m_mmioBus;
 };
 
 } // namespace tinyvmm
