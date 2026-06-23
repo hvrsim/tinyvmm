@@ -1,6 +1,6 @@
 #include "platform/kvm/KvmHypervisor.h"
 
-#include "core/GuestMemory.h"
+#include "core/MemoryRegion.h"
 #include "platform/kvm/KvmVcpu.h"
 
 #include <fcntl.h>
@@ -70,27 +70,40 @@ KvmHypervisor::~KvmHypervisor()
         ::close(m_kvmFd);
 }
 
-void KvmHypervisor::mapMemory(const GuestMemory& memory)
+void KvmHypervisor::createInterruptController()
 {
-    kvm_userspace_memory_region region {
+    // In-kernel PIC + IOAPIC + LAPIC. Lets KVM deliver interrupts and handle
+    // HLT/APIC accesses without userspace involvement.
+    if (::ioctl(m_vmFd, KVM_CREATE_IRQCHIP, 0) < 0)
+        throwErrno("KVM_CREATE_IRQCHIP");
+
+    // In-kernel 8254 PIT, the legacy system timer the firmware programs.
+    kvm_pit_config pit {};
+    if (::ioctl(m_vmFd, KVM_CREATE_PIT2, &pit) < 0)
+        throwErrno("KVM_CREATE_PIT2");
+}
+
+void KvmHypervisor::mapMemory(const MemoryRegion& region)
+{
+    kvm_userspace_memory_region kvmRegion {
         .slot = m_nextSlot++,
-        .flags = 0,
-        .guest_phys_addr = memory.guestBase(),
-        .memory_size = memory.size(),
-        .userspace_addr = reinterpret_cast<std::uint64_t>(memory.hostData()),
+        .flags = static_cast<std::uint32_t>(region.readOnly ? KVM_MEM_READONLY : 0),
+        .guest_phys_addr = region.guestPhysicalBase,
+        .memory_size = region.size,
+        .userspace_addr = reinterpret_cast<std::uint64_t>(region.hostData),
     };
 
-    if (::ioctl(m_vmFd, KVM_SET_USER_MEMORY_REGION, &region) < 0)
+    if (::ioctl(m_vmFd, KVM_SET_USER_MEMORY_REGION, &kvmRegion) < 0)
         throwErrno("KVM_SET_USER_MEMORY_REGION");
 }
 
-std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus)
+std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus, const VcpuConfig& config)
 {
     int vcpuFd = ::ioctl(m_vmFd, KVM_CREATE_VCPU, 0);
     if (vcpuFd < 0)
         throwErrno("KVM_CREATE_VCPU");
 
-    return KvmVcpu::create(vcpuFd, m_vcpuMmapSize, ioBus);
+    return KvmVcpu::create(vcpuFd, m_vcpuMmapSize, ioBus, config);
 }
 
 } // namespace tinyvmm

@@ -14,11 +14,11 @@ std::unique_ptr<Hypervisor> WhpxHypervisor::create()
     throw std::runtime_error("WHPX backend is not yet implemented");
 }
 
-void WhpxHypervisor::mapMemory(const GuestMemory&)
+void WhpxHypervisor::mapMemory(const MemoryRegion&)
 {
 }
 
-std::unique_ptr<Vcpu> WhpxHypervisor::createVcpu(IoBus&)
+std::unique_ptr<Vcpu> WhpxHypervisor::createVcpu(IoBus&, const VcpuConfig&)
 {
     throw std::runtime_error("WHPX backend is not yet implemented");
 }

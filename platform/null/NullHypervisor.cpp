@@ -24,11 +24,11 @@ std::unique_ptr<Hypervisor> NullHypervisor::create()
     return std::unique_ptr<Hypervisor>(new NullHypervisor);
 }
 
-void NullHypervisor::mapMemory(const GuestMemory&)
+void NullHypervisor::mapMemory(const MemoryRegion&)
 {
 }
 
-std::unique_ptr<Vcpu> NullHypervisor::createVcpu(IoBus&)
+std::unique_ptr<Vcpu> NullHypervisor::createVcpu(IoBus&, const VcpuConfig&)
 {
     return std::make_unique<NullVcpu>();
 }

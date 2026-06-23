@@ -15,8 +15,8 @@ public:
     static std::unique_ptr<Hypervisor> create();
 
     [[nodiscard]] std::string_view name() const override { return "null"; }
-    void mapMemory(const GuestMemory& memory) override;
-    [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus) override;
+    void mapMemory(const MemoryRegion& region) override;
+    [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus, const VcpuConfig& config) override;
 };
 
 } // namespace tinyvmm

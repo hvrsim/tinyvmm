@@ -1,5 +1,6 @@
 #include "platform/kvm/KvmVcpu.h"
 
+#include "core/GuestExit.h"
 #include "core/IoBus.h"
 
 #include <linux/kvm.h>
@@ -9,6 +10,8 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -23,9 +26,17 @@ namespace {
     throw std::system_error(errno, std::generic_category(), what);
 }
 
+// Lightweight execution tracing, enabled by setting TINYVMM_TRACE in the
+// environment. Prints each KVM exit to stderr to aid bring-up of new guests.
+bool traceEnabled()
+{
+    static const bool enabled = std::getenv("TINYVMM_TRACE") != nullptr;
+    return enabled;
+}
+
 } // namespace
 
-std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus)
+std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, const VcpuConfig& config)
 {
     void* mapping = ::mmap(nullptr, mmapSize, PROT_READ | PROT_WRITE, MAP_SHARED, vcpuFd, 0);
     if (mapping == MAP_FAILED) {
@@ -34,7 +45,20 @@ std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& i
     }
 
     std::unique_ptr<KvmVcpu> vcpu(new KvmVcpu(vcpuFd, mmapSize, static_cast<::kvm_run*>(mapping), ioBus));
-    vcpu->resetToRealMode();
+
+    switch (config.bootMode) {
+    case CpuBootMode::FlatRealMode:
+        vcpu->resetToRealMode();
+        break;
+    case CpuBootMode::ResetVector:
+        // Keep KVM's architectural reset state (CS:IP = 0xF000:0xFFF0, i.e.
+        // linear 0xFFFFFFF0), which is where firmware expects to start.
+        break;
+    case CpuBootMode::Pvh32:
+        vcpu->setupPvh(config.entryPoint, config.bootInfoAddress);
+        break;
+    }
+
     return vcpu;
 }
 
@@ -73,39 +97,132 @@ void KvmVcpu::resetToRealMode()
         throwErrno("KVM_SET_REGS");
 }
 
+// Configures flat 32-bit protected mode for a PVH entry point. The PVH boot
+// protocol enters with paging disabled, flat 4GiB code/data segments, %ebx
+// holding the physical address of the hvm_start_info structure, and %eip at the
+// 32-bit entry point.
+void KvmVcpu::setupPvh(std::uint64_t entryPoint, std::uint64_t bootInfoAddress)
+{
+    kvm_sregs sregs {};
+    if (::ioctl(m_vcpuFd, KVM_GET_SREGS, &sregs) < 0)
+        throwErrno("KVM_GET_SREGS");
+
+    kvm_segment code {};
+    code.base = 0;
+    code.limit = 0xffffffff;
+    code.selector = 0x10;
+    code.type = 0xb; // Execute/read, accessed.
+    code.present = 1;
+    code.dpl = 0;
+    code.db = 1; // 32-bit.
+    code.s = 1; // Code/data (not a system segment).
+    code.l = 0;
+    code.g = 1; // 4KiB granularity.
+
+    kvm_segment data = code;
+    data.selector = 0x18;
+    data.type = 0x3; // Read/write, accessed.
+
+    sregs.cs = code;
+    sregs.ds = data;
+    sregs.es = data;
+    sregs.fs = data;
+    sregs.gs = data;
+    sregs.ss = data;
+
+    sregs.cr0 = (sregs.cr0 | 0x1u) & ~(1u << 31); // Set PE, clear PG.
+    sregs.cr4 = 0;
+    sregs.efer = 0; // No long mode.
+
+    if (::ioctl(m_vcpuFd, KVM_SET_SREGS, &sregs) < 0)
+        throwErrno("KVM_SET_SREGS");
+
+    kvm_regs regs {};
+    regs.rflags = 0x2; // Bit 1 is reserved and must be set.
+    regs.rip = entryPoint;
+    regs.rbx = bootInfoAddress; // PVH: %ebx -> hvm_start_info.
+    if (::ioctl(m_vcpuFd, KVM_SET_REGS, &regs) < 0)
+        throwErrno("KVM_SET_REGS");
+}
+
+std::uint64_t KvmVcpu::instructionPointer() const
+{
+    kvm_regs regs {};
+    if (::ioctl(m_vcpuFd, KVM_GET_REGS, &regs) < 0)
+        return 0;
+    return regs.rip;
+}
+
 void KvmVcpu::run()
 {
-    for (;;) {
-        if (::ioctl(m_vcpuFd, KVM_RUN, 0) < 0) {
-            if (errno == EINTR)
-                continue;
-            throwErrno("KVM_RUN");
-        }
+    try {
+        for (;;) {
+            if (::ioctl(m_vcpuFd, KVM_RUN, 0) < 0) {
+                if (errno == EINTR)
+                    continue;
+                throwErrno("KVM_RUN");
+            }
 
-        switch (m_run->exit_reason) {
-        case KVM_EXIT_IO: {
-            auto* page = reinterpret_cast<std::uint8_t*>(m_run);
-            std::uint8_t* data = page + m_run->io.data_offset;
-            for (std::uint32_t i = 0; i < m_run->io.count; ++i) {
-                std::uint8_t* slot = data + i * m_run->io.size;
-                if (m_run->io.direction == KVM_EXIT_IO_OUT) {
-                    std::uint32_t value = 0;
-                    std::memcpy(&value, slot, m_run->io.size);
-                    m_ioBus.write(m_run->io.port, m_run->io.size, value);
+            if (traceEnabled()) {
+                if (m_run->exit_reason == KVM_EXIT_MMIO) {
+                    std::fprintf(stderr, "[trace] MMIO %s addr=0x%llx len=%u rip=0x%llx\n",
+                        m_run->mmio.is_write ? "write" : "read",
+                        static_cast<unsigned long long>(m_run->mmio.phys_addr), m_run->mmio.len,
+                        static_cast<unsigned long long>(instructionPointer()));
+                } else if (m_run->exit_reason == KVM_EXIT_IO) {
+                    std::fprintf(stderr, "[trace] IO %s port=0x%x size=%u rip=0x%llx\n",
+                        m_run->io.direction == KVM_EXIT_IO_OUT ? "out" : "in",
+                        m_run->io.port, m_run->io.size,
+                        static_cast<unsigned long long>(instructionPointer()));
                 } else {
-                    std::uint32_t value = m_ioBus.read(m_run->io.port, m_run->io.size);
-                    std::memcpy(slot, &value, m_run->io.size);
+                    std::fprintf(stderr, "[trace] exit=%u rip=0x%llx\n", m_run->exit_reason,
+                        static_cast<unsigned long long>(instructionPointer()));
                 }
             }
-            break;
+
+            switch (m_run->exit_reason) {
+            case KVM_EXIT_IO: {
+                auto* page = reinterpret_cast<std::uint8_t*>(m_run);
+                std::uint8_t* data = page + m_run->io.data_offset;
+                for (std::uint32_t i = 0; i < m_run->io.count; ++i) {
+                    std::uint8_t* slot = data + i * m_run->io.size;
+                    if (m_run->io.direction == KVM_EXIT_IO_OUT) {
+                        std::uint32_t value = 0;
+                        std::memcpy(&value, slot, m_run->io.size);
+                        m_ioBus.write(m_run->io.port, m_run->io.size, value);
+                    } else {
+                        std::uint32_t value = m_ioBus.read(m_run->io.port, m_run->io.size);
+                        std::memcpy(slot, &value, m_run->io.size);
+                    }
+                }
+                break;
+            }
+            case KVM_EXIT_MMIO:
+                // Reads of unmapped MMIO return all-ones (e.g. absent PCI devices
+                // read as vendor 0xFFFF); writes are dropped. Guest writes into the
+                // read-only firmware (flash probes) also surface here and are
+                // ignored, which puts OVMF into emulated-variable mode.
+                if (!m_run->mmio.is_write)
+                    std::memset(m_run->mmio.data, 0xff, m_run->mmio.len);
+                break;
+            case KVM_EXIT_HLT:
+                return;
+            case KVM_EXIT_SHUTDOWN:
+                throw std::runtime_error("guest entered shutdown state (triple fault) at rip "
+                    + std::to_string(instructionPointer()));
+            case KVM_EXIT_FAIL_ENTRY:
+                throw std::runtime_error("KVM_EXIT_FAIL_ENTRY, hardware_entry_failure_reason="
+                    + std::to_string(m_run->fail_entry.hardware_entry_failure_reason));
+            case KVM_EXIT_INTERNAL_ERROR:
+                throw std::runtime_error("KVM_EXIT_INTERNAL_ERROR, suberror="
+                    + std::to_string(m_run->internal.suberror));
+            default:
+                throw std::runtime_error("unhandled KVM exit reason " + std::to_string(m_run->exit_reason)
+                    + " at rip " + std::to_string(instructionPointer()));
+            }
         }
-        case KVM_EXIT_HLT:
-            return;
-        case KVM_EXIT_SHUTDOWN:
-            throw std::runtime_error("guest entered shutdown state (triple fault)");
-        default:
-            throw std::runtime_error("unhandled KVM exit reason " + std::to_string(m_run->exit_reason));
-        }
+    } catch (const GuestExitRequested&) {
+        // A device (e.g. the debug-exit port) requested a clean shutdown.
     }
 }
 
