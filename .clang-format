@@ -1,0 +1,6 @@
+# tinyvmm follows the WebKit C++ coding style.
+# Requires clang-format. Run: clang-format -i $(git ls-files '*.h' '*.cpp')
+BasedOnStyle: WebKit
+Standard: c++20
+ColumnLimit: 0
+PointerAlignment: Left

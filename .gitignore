@@ -1,0 +1,28 @@
+# Build output
+/build/
+/out/
+cmake-build-*/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+*.cmake.stamp
+
+# Compiled objects / binaries
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+tinyvmm
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+compile_commands.json
