@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <stdexcept>
 #include <system_error>
+#include <vector>
 
 namespace tinyvmm {
 
@@ -97,11 +98,29 @@ void KvmHypervisor::mapMemory(const MemoryRegion& region)
         throwErrno("KVM_SET_USER_MEMORY_REGION");
 }
 
+// Copies the host-supported CPUID leaves into the vCPU. Without this the guest
+// sees no advertised features (notably long-mode support), so attempting to
+// enter long mode by setting EFER.LME faults with #GP.
+void KvmHypervisor::configureCpuid(int vcpuFd)
+{
+    constexpr std::size_t maxEntries = 256;
+    std::vector<std::uint8_t> storage(sizeof(kvm_cpuid2) + maxEntries * sizeof(kvm_cpuid_entry2));
+    auto* cpuid = reinterpret_cast<kvm_cpuid2*>(storage.data());
+    cpuid->nent = maxEntries;
+
+    if (::ioctl(m_kvmFd, KVM_GET_SUPPORTED_CPUID, cpuid) < 0)
+        throwErrno("KVM_GET_SUPPORTED_CPUID");
+    if (::ioctl(vcpuFd, KVM_SET_CPUID2, cpuid) < 0)
+        throwErrno("KVM_SET_CPUID2");
+}
+
 std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus, const VcpuConfig& config)
 {
     int vcpuFd = ::ioctl(m_vmFd, KVM_CREATE_VCPU, 0);
     if (vcpuFd < 0)
         throwErrno("KVM_CREATE_VCPU");
+
+    configureCpuid(vcpuFd);
 
     return KvmVcpu::create(vcpuFd, m_vcpuMmapSize, ioBus, config);
 }

@@ -26,6 +26,8 @@ public:
 private:
     KvmHypervisor(int kvmFd, int vmFd, std::size_t vcpuMmapSize);
 
+    void configureCpuid(int vcpuFd);
+
     int m_kvmFd { -1 };
     int m_vmFd { -1 };
     std::size_t m_vcpuMmapSize { 0 };
