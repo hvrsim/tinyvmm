@@ -130,29 +130,23 @@ fits already in the codebase:
 
 ## Commit messages
 
-Use this exact format:
+Use a single subject line, with **no body paragraph and no trailers**:
 
 ```
 <subsystem>: <short sentence describing the change>
-
-<a short paragraph explaining what changed and why>
 ```
 
 - `<subsystem>` is the area touched: `core`, `devices`, `platform`, `build`,
   `docs`, or a more specific path like `platform/kvm`.
-- Subject line is a single concise sentence, lowercase after the colon, no
-  trailing period.
-- Follow with a blank line, then one short paragraph (not a bullet list).
+- The subject is one concise sentence, lowercase after the colon, no trailing
+  period.
+- Do not add a body, bullet points, or any `Co-authored-by`/other trailer.
 - Keep commits scoped to one subsystem where practical.
 
 Example:
 
 ```
 platform/kvm: dispatch trapped port I/O to the device bus
-
-Implement the KVM_RUN loop in KvmVcpu so that KVM_EXIT_IO exits read or
-write the kvm_run data buffer and forward each access to the IoBus, exiting
-the loop cleanly on KVM_EXIT_HLT.
 ```
 
 ## Definition of done
