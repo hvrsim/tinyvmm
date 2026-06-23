@@ -4,6 +4,7 @@
 #include "core/Hypervisor.h"
 #include "core/IoBus.h"
 #include "core/MappedFile.h"
+#include "core/MmioBus.h"
 #include "core/Vcpu.h"
 
 #include <cstddef>
@@ -17,6 +18,7 @@
 namespace tinyvmm {
 
 class IoDevice;
+class MmioDevice;
 
 struct MachineConfig {
     std::size_t memorySizeBytes { 64ull * 1024 * 1024 };
@@ -34,10 +36,12 @@ public:
     explicit Machine(const MachineConfig& config);
 
     void addIoDevice(std::uint16_t firstPort, std::uint16_t lastPort, IoDevice& device);
+    void addMmioDevice(std::uint64_t base, std::uint64_t size, MmioDevice& device);
     void loadImage(std::span<const std::uint8_t> image, std::uint64_t guestAddress);
     void run();
 
     [[nodiscard]] std::string_view hypervisorName() const { return m_hypervisor->name(); }
+    [[nodiscard]] std::span<std::uint8_t> guestRam() const { return m_memory.bytes(); }
 
 private:
     void mapGuestRam();
@@ -46,6 +50,7 @@ private:
 
     GuestMemory m_memory;
     IoBus m_ioBus;
+    MmioBus m_mmioBus;
     std::optional<MappedFile> m_firmware;
     std::optional<MappedFile> m_kernel;
     std::unique_ptr<Hypervisor> m_hypervisor;

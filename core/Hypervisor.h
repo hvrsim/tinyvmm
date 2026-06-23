@@ -9,6 +9,7 @@ namespace tinyvmm {
 
 struct MemoryRegion;
 class IoBus;
+class MmioBus;
 
 // Abstract hardware-acceleration backend. Each platform (KVM, WHPX, ...) provides
 // a concrete implementation under platform/. The active backend is selected at
@@ -25,7 +26,7 @@ public:
     virtual void createInterruptController() { }
 
     virtual void mapMemory(const MemoryRegion& region) = 0;
-    [[nodiscard]] virtual std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus, const VcpuConfig& config) = 0;
+    [[nodiscard]] virtual std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config) = 0;
 };
 
 // Defined by platform/Backend.cpp. Throws std::exception on failure.

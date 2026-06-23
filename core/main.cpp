@@ -5,11 +5,13 @@
 #include "devices/rtc/Cmos.h"
 #include "devices/serial/Uart16550.h"
 #include "devices/tty/DebugConsole.h"
+#include "devices/virtio/VirtioBlk.h"
 
 #include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -41,6 +43,7 @@ void printUsage(std::string_view program)
 {
     logInfo("usage: {} [--kernel <pvh-elf>] [--firmware <path>] [--memory <MiB>] [--cmdline <args>] [--help]", program);
     logInfo("  --kernel <pvh-elf>        PVH direct-boot a kernel/firmware (e.g. CloudHv OVMF)");
+    logInfo("  --disk <image>            attach a raw disk image as a virtio-blk device");
     logInfo("  --firmware/--bios <path>  boot a legacy firmware image from the reset vector");
     logInfo("  --cmdline <args>          kernel command line passed via PVH boot info");
     logInfo("  with no kernel/firmware/image, a built-in demo payload is executed");
@@ -49,17 +52,26 @@ void printUsage(std::string_view program)
 // Direct-boots a PVH kernel or firmware (CloudHv OVMF, a PVH Linux kernel, ...).
 // No fw_cfg: the VMM hands the guest an hvm_start_info struct via %ebx. The COM1
 // serial console and the 0x402 debug port are routed to stdout.
-int runKernel(MachineConfig config)
+int runKernel(MachineConfig config, const std::string& diskPath)
 {
     Machine machine(config);
 
     Uart16550 serialConsole;
     DebugConsole firmwareDebug(stdout);
     DebugExit debugExit;
+    PciHostBridge pciHostBridge;
 
     machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
     machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, firmwareDebug);
     machine.addIoDevice(DebugExit::Port, DebugExit::Port, debugExit);
+    machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
+
+    std::optional<VirtioBlk> disk;
+    if (!diskPath.empty()) {
+        disk.emplace(diskPath, machine.guestRam());
+        pciHostBridge.addDevice(0, 1, 0, *disk);
+        machine.addMmioDevice(VirtioBlk::BarBase, VirtioBlk::BarSize, *disk);
+    }
 
     logInfo("PVH-booting kernel on the {} backend with {} MiB of RAM",
         machine.hypervisorName(), config.memorySizeBytes >> 20);
@@ -118,6 +130,7 @@ int main(int argc, char** argv)
     std::span<char*> arguments(argv, static_cast<std::size_t>(argc));
 
     MachineConfig config;
+    std::string diskPath;
     bool memorySpecified = false;
     for (std::size_t i = 1; i < arguments.size(); ++i) {
         std::string_view argument = arguments[i];
@@ -126,6 +139,8 @@ int main(int argc, char** argv)
             memorySpecified = true;
         } else if (argument == "--kernel" && i + 1 < arguments.size()) {
             config.kernelPath = arguments[++i];
+        } else if (argument == "--disk" && i + 1 < arguments.size()) {
+            diskPath = arguments[++i];
         } else if (argument == "--cmdline" && i + 1 < arguments.size()) {
             config.commandLine = arguments[++i];
         } else if ((argument == "--firmware" || argument == "--bios") && i + 1 < arguments.size()) {
@@ -154,7 +169,7 @@ int main(int argc, char** argv)
 
     try {
         if (kernelMode)
-            return runKernel(std::move(config));
+            return runKernel(std::move(config), diskPath);
         return firmwareMode ? runFirmware(std::move(config)) : runDemo(std::move(config));
     } catch (const std::exception& error) {
         logError("fatal: {}", error.what());

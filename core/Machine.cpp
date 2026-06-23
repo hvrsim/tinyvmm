@@ -128,6 +128,11 @@ void Machine::addIoDevice(std::uint16_t firstPort, std::uint16_t lastPort, IoDev
     m_ioBus.registerDevice(firstPort, lastPort, device);
 }
 
+void Machine::addMmioDevice(std::uint64_t base, std::uint64_t size, MmioDevice& device)
+{
+    m_mmioBus.registerDevice(base, size, device);
+}
+
 void Machine::loadImage(std::span<const std::uint8_t> image, std::uint64_t guestAddress)
 {
     if (guestAddress > m_memory.size() || image.size() > m_memory.size() - guestAddress)
@@ -138,7 +143,7 @@ void Machine::loadImage(std::span<const std::uint8_t> image, std::uint64_t guest
 
 void Machine::run()
 {
-    std::unique_ptr<Vcpu> vcpu = m_hypervisor->createVcpu(m_ioBus, m_vcpuConfig);
+    std::unique_ptr<Vcpu> vcpu = m_hypervisor->createVcpu(m_ioBus, m_mmioBus, m_vcpuConfig);
     vcpu->run();
 }
 
