@@ -1,5 +1,9 @@
 #include "core/Logging.h"
 #include "core/Machine.h"
+#include "devices/debug/DebugExit.h"
+#include "devices/pci/PciHostBridge.h"
+#include "devices/rtc/Cmos.h"
+#include "devices/serial/Uart16550.h"
 #include "devices/tty/DebugConsole.h"
 
 #include <array>
@@ -8,6 +12,7 @@
 #include <exception>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -34,8 +39,75 @@ constexpr std::array<std::uint8_t, 33> demoPayload {
 
 void printUsage(std::string_view program)
 {
-    logInfo("usage: {} [--memory <MiB>] [--help]", program);
-    logInfo("  with no image supplied, a built-in demo payload is executed");
+    logInfo("usage: {} [--kernel <pvh-elf>] [--firmware <path>] [--memory <MiB>] [--cmdline <args>] [--help]", program);
+    logInfo("  --kernel <pvh-elf>        PVH direct-boot a kernel/firmware (e.g. CloudHv OVMF)");
+    logInfo("  --firmware/--bios <path>  boot a legacy firmware image from the reset vector");
+    logInfo("  --cmdline <args>          kernel command line passed via PVH boot info");
+    logInfo("  with no kernel/firmware/image, a built-in demo payload is executed");
+}
+
+// Direct-boots a PVH kernel or firmware (CloudHv OVMF, a PVH Linux kernel, ...).
+// No fw_cfg: the VMM hands the guest an hvm_start_info struct via %ebx. The COM1
+// serial console and the 0x402 debug port are routed to stdout.
+int runKernel(MachineConfig config)
+{
+    Machine machine(config);
+
+    Uart16550 serialConsole;
+    DebugConsole firmwareDebug(stdout);
+    DebugExit debugExit;
+
+    machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
+    machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, firmwareDebug);
+    machine.addIoDevice(DebugExit::Port, DebugExit::Port, debugExit);
+
+    logInfo("PVH-booting kernel on the {} backend with {} MiB of RAM",
+        machine.hypervisorName(), config.memorySizeBytes >> 20);
+    machine.run();
+    logInfo("guest halted");
+    return EXIT_SUCCESS;
+}
+
+// Boots an x86 firmware image (SeaBIOS, OVMF, ...). The firmware runs from the
+// reset vector with an in-kernel interrupt controller. Both its serial console
+// (COM1, 0x3F8) and its debug port (0x402) are routed to stdout so the firmware
+// banner is visible; hypervisor logs stay on stderr.
+int runFirmware(MachineConfig config)
+{
+    Machine machine(config);
+
+    Uart16550 serialConsole; // COM1 -> stdout (the console over serial).
+    DebugConsole firmwareDebug(stdout); // SeaBIOS/OVMF 0x402 debug port -> stdout.
+    Cmos cmos(config.memorySizeBytes);
+    PciHostBridge pciHostBridge;
+
+    machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
+    machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, firmwareDebug);
+    machine.addIoDevice(Cmos::IndexPort, Cmos::DataPort, cmos);
+    machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
+
+    logInfo("booting firmware on the {} backend with {} MiB of RAM",
+        machine.hypervisorName(), config.memorySizeBytes >> 20);
+    machine.run();
+    logInfo("guest halted");
+    return EXIT_SUCCESS;
+}
+
+// Boots the built-in real-mode demo payload over the 0xE9 debug console.
+int runDemo(MachineConfig config)
+{
+    Machine machine(config);
+
+    DebugConsole debugConsole;
+    machine.addIoDevice(DebugConsole::Port, DebugConsole::Port, debugConsole);
+
+    machine.loadImage(std::span<const std::uint8_t>(demoPayload), 0);
+
+    logInfo("booting guest on the {} backend with {} MiB of RAM",
+        machine.hypervisorName(), config.memorySizeBytes >> 20);
+    machine.run();
+    logInfo("guest halted cleanly");
+    return EXIT_SUCCESS;
 }
 
 } // namespace
@@ -46,10 +118,18 @@ int main(int argc, char** argv)
     std::span<char*> arguments(argv, static_cast<std::size_t>(argc));
 
     MachineConfig config;
+    bool memorySpecified = false;
     for (std::size_t i = 1; i < arguments.size(); ++i) {
         std::string_view argument = arguments[i];
         if (argument == "--memory" && i + 1 < arguments.size()) {
             config.memorySizeBytes = std::strtoull(arguments[++i], nullptr, 10) * 1024 * 1024;
+            memorySpecified = true;
+        } else if (argument == "--kernel" && i + 1 < arguments.size()) {
+            config.kernelPath = arguments[++i];
+        } else if (argument == "--cmdline" && i + 1 < arguments.size()) {
+            config.commandLine = arguments[++i];
+        } else if ((argument == "--firmware" || argument == "--bios") && i + 1 < arguments.size()) {
+            config.firmwarePath = arguments[++i];
         } else if (argument == "--help") {
             printUsage(program);
             return EXIT_SUCCESS;
@@ -58,19 +138,24 @@ int main(int argc, char** argv)
         }
     }
 
+    const bool kernelMode = !config.kernelPath.empty();
+    const bool firmwareMode = !kernelMode && !config.firmwarePath.empty();
+    if (kernelMode) {
+        config.enableInterruptController = true;
+        config.bootMode = CpuBootMode::Pvh32;
+        if (!memorySpecified)
+            config.memorySizeBytes = 256ull * 1024 * 1024;
+    } else if (firmwareMode) {
+        config.enableInterruptController = true;
+        config.bootMode = CpuBootMode::ResetVector;
+        if (!memorySpecified)
+            config.memorySizeBytes = 256ull * 1024 * 1024;
+    }
+
     try {
-        Machine machine(config);
-
-        DebugConsole debugConsole;
-        machine.addIoDevice(DebugConsole::Port, DebugConsole::Port, debugConsole);
-
-        machine.loadImage(std::span<const std::uint8_t>(demoPayload), 0);
-
-        logInfo("booting guest on the {} backend with {} MiB of RAM",
-            machine.hypervisorName(), config.memorySizeBytes >> 20);
-        machine.run();
-        logInfo("guest halted cleanly");
-        return EXIT_SUCCESS;
+        if (kernelMode)
+            return runKernel(std::move(config));
+        return firmwareMode ? runFirmware(std::move(config)) : runDemo(std::move(config));
     } catch (const std::exception& error) {
         logError("fatal: {}", error.what());
         return EXIT_FAILURE;

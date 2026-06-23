@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/MemoryRegion.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -22,6 +24,7 @@ public:
     [[nodiscard]] std::size_t size() const { return m_size; }
     [[nodiscard]] std::uint64_t guestBase() const { return m_guestBase; }
     [[nodiscard]] std::span<std::uint8_t> bytes() const { return { m_hostData, m_size }; }
+    [[nodiscard]] MemoryRegion region() const { return { m_guestBase, m_hostData, m_size, false }; }
 
 private:
     void release() noexcept;

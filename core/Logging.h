@@ -33,9 +33,10 @@ constexpr std::string_view logLevelTag(LogLevel level)
 template<typename... Args>
 void logMessage(LogLevel level, std::format_string<Args...> format, Args&&... args)
 {
-    std::ostream& stream = level == LogLevel::Error ? std::cerr : std::cout;
-    stream << "[tinyvmm:" << detail::logLevelTag(level) << "] "
-           << std::format(format, std::forward<Args>(args)...) << '\n';
+    // All hypervisor diagnostics go to stderr so the guest's serial console
+    // (stdout) stays clean and machine-readable.
+    std::cerr << "[tinyvmm:" << detail::logLevelTag(level) << "] "
+              << std::format(format, std::forward<Args>(args)...) << '\n';
 }
 
 template<typename... Args>

@@ -3,11 +3,15 @@
 #include "core/GuestMemory.h"
 #include "core/Hypervisor.h"
 #include "core/IoBus.h"
+#include "core/MappedFile.h"
+#include "core/Vcpu.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace tinyvmm {
@@ -16,10 +20,15 @@ class IoDevice;
 
 struct MachineConfig {
     std::size_t memorySizeBytes { 64ull * 1024 * 1024 };
+    std::string firmwarePath {}; // Empty means no firmware (run a loaded image).
+    std::string kernelPath {}; // PVH ELF kernel/firmware to direct-boot.
+    std::string commandLine {}; // Kernel command line (PVH boot).
+    bool enableInterruptController { false };
+    CpuBootMode bootMode { CpuBootMode::FlatRealMode };
 };
 
-// Owns the guest's memory, I/O bus, and acceleration backend, and ties them
-// together into a runnable virtual machine.
+// Owns the guest's memory, optional firmware, I/O bus, and acceleration backend,
+// and ties them together into a runnable virtual machine.
 class Machine {
 public:
     explicit Machine(const MachineConfig& config);
@@ -31,9 +40,16 @@ public:
     [[nodiscard]] std::string_view hypervisorName() const { return m_hypervisor->name(); }
 
 private:
+    void mapGuestRam();
+    void mapFirmware();
+    void loadPvhKernel(const std::string& path, const std::string& commandLine);
+
     GuestMemory m_memory;
     IoBus m_ioBus;
+    std::optional<MappedFile> m_firmware;
+    std::optional<MappedFile> m_kernel;
     std::unique_ptr<Hypervisor> m_hypervisor;
+    VcpuConfig m_vcpuConfig;
 };
 
 } // namespace tinyvmm
