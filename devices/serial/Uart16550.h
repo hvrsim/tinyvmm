@@ -1,0 +1,46 @@
+#pragma once
+
+#include "core/IoDevice.h"
+
+#include <cstdint>
+#include <cstdio>
+
+namespace tinyvmm {
+
+// A minimal NS16550-compatible UART (COM1 @ 0x3F8). Transmitted bytes are
+// written to a host stream, giving the guest a serial console. The transmitter
+// is always reported ready and no receive data is presented (output only).
+class Uart16550 final : public IoDevice {
+public:
+    static constexpr std::uint16_t Com1Base = 0x3f8;
+    static constexpr std::uint16_t PortCount = 8;
+
+    explicit Uart16550(std::FILE* output = stdout);
+
+    [[nodiscard]] std::uint32_t ioRead(std::uint16_t port, std::uint8_t size) override;
+    void ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value) override;
+
+private:
+    enum Register : std::uint16_t {
+        Data = 0, // RBR/THR, or divisor latch low when DLAB is set.
+        InterruptEnable = 1, // IER, or divisor latch high when DLAB is set.
+        FifoControl = 2, // IIR on read, FCR on write.
+        LineControl = 3, // LCR (bit 7 is DLAB).
+        ModemControl = 4, // MCR.
+        LineStatus = 5, // LSR.
+        ModemStatus = 6, // MSR.
+        Scratch = 7,
+    };
+
+    [[nodiscard]] bool divisorLatchActive() const { return (m_lineControl & 0x80) != 0; }
+
+    std::FILE* m_output;
+    std::uint8_t m_interruptEnable { 0 };
+    std::uint8_t m_lineControl { 0x03 }; // 8 data bits, no parity, 1 stop bit.
+    std::uint8_t m_modemControl { 0 };
+    std::uint8_t m_scratch { 0 };
+    std::uint8_t m_divisorLow { 1 };
+    std::uint8_t m_divisorHigh { 0 };
+};
+
+} // namespace tinyvmm
