@@ -1,0 +1,34 @@
+#pragma once
+
+#include "core/Hypervisor.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string_view>
+
+namespace tinyvmm {
+
+// Linux hardware-acceleration backend built on the KVM API (/dev/kvm).
+class KvmHypervisor final : public Hypervisor {
+public:
+    static std::unique_ptr<Hypervisor> create();
+    ~KvmHypervisor() override;
+
+    KvmHypervisor(const KvmHypervisor&) = delete;
+    KvmHypervisor& operator=(const KvmHypervisor&) = delete;
+
+    [[nodiscard]] std::string_view name() const override { return "KVM"; }
+    void mapMemory(const GuestMemory& memory) override;
+    [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus) override;
+
+private:
+    KvmHypervisor(int kvmFd, int vmFd, std::size_t vcpuMmapSize);
+
+    int m_kvmFd { -1 };
+    int m_vmFd { -1 };
+    std::size_t m_vcpuMmapSize { 0 };
+    std::uint32_t m_nextSlot { 0 };
+};
+
+} // namespace tinyvmm
