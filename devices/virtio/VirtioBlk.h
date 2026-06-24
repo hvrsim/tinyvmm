@@ -19,7 +19,7 @@ public:
     static constexpr std::uint16_t PciDeviceId = 0x1042;
     static constexpr std::uint16_t QueueSize = 256;
 
-    VirtioBlk(std::string_view diskPath, std::span<std::uint8_t> guestRam);
+    VirtioBlk(std::string_view diskPath, std::span<std::uint8_t> guestRam, MsiController* msi);
 
 private:
     [[nodiscard]] std::uint64_t deviceConfigRead(std::uint64_t offset, std::uint8_t size) const override;

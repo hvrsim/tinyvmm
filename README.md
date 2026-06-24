@@ -11,9 +11,10 @@ deliberately minimal, chipset-free substrate:
 
 - **PVH direct boot** (Xen `hvm_start_info`) — no `fw_cfg`, no legacy BIOS. The
   VMM loads a PVH ELF, builds an e820 map, and enters 32-bit protected mode.
-- **virtio-blk** and **virtio-console** over modern virtio-pci, PCI config via
-  legacy I/O ports and **ECAM**, a **16550 serial** console, an in-kernel KVM
-  interrupt controller, and a debug-exit device.
+- **virtio-blk** and **virtio-console** over modern virtio-pci with **MSI-X**
+  interrupts (injected through KVM), PCI config via legacy I/O ports and **ECAM**,
+  a **16550 serial** console, an in-kernel KVM interrupt controller, and a
+  debug-exit device.
 
 End to end, it runs cloud-hypervisor's **rust-hypervisor-firmware**, which
 enumerates the virtio-blk disk, parses the **GPT**, mounts the **FAT** EFI System
@@ -99,7 +100,9 @@ an optional initramfs handed to it as a PVH boot module via `--initrd`:
 
 The initramfs is placed high in guest RAM (below 4 GiB, page-aligned, clear of
 the kernel), following QEMU's `x86_load_linux` placement. The kernel finds it
-through the `hvm_start_info` module list.
+through the `hvm_start_info` module list. Virtqueue completions are signalled
+with **MSI-X** interrupts, so a stock Linux kernel boots all the way to a serial
+login prompt.
 
 ## Contributing
 

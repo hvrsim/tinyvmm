@@ -44,8 +44,8 @@ namespace {
 
 } // namespace
 
-VirtioBlk::VirtioBlk(std::string_view diskPath, std::span<std::uint8_t> guestRam)
-    : VirtioPciDevice(virtioBlkConfig(), guestRam)
+VirtioBlk::VirtioBlk(std::string_view diskPath, std::span<std::uint8_t> guestRam, MsiController* msi)
+    : VirtioPciDevice(virtioBlkConfig(), guestRam, msi)
     , m_disk(std::string(diskPath), std::ios::in | std::ios::out | std::ios::binary)
 {
     if (!m_disk)

@@ -11,6 +11,8 @@
 
 namespace tinyvmm {
 
+class MsiController;
+
 struct VirtioPciDeviceConfig {
     std::uint16_t virtioDeviceId { 0 };
     std::uint8_t classCode { 0 };
@@ -25,7 +27,7 @@ struct VirtioPciDeviceConfig {
 class VirtioPciDevice : public PciDevice, public MmioDevice {
 public:
     static constexpr std::uint16_t PciVendorId = 0x1af4;
-    static constexpr std::uint64_t BarSize = 0x4000;
+    static constexpr std::uint64_t BarSize = 0x8000;
 
     [[nodiscard]] std::uint32_t configRead(std::uint16_t offset, std::uint8_t size) override;
     void configWrite(std::uint16_t offset, std::uint8_t size, std::uint32_t value) override;
@@ -40,7 +42,7 @@ public:
     void mmioWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value) override;
 
 protected:
-    VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<std::uint8_t> guestRam);
+    VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<std::uint8_t> guestRam, MsiController* msi);
     virtual ~VirtioPciDevice() = default;
 
     [[nodiscard]] std::uint64_t driverFeatures() const { return m_driverFeatures; }
@@ -56,6 +58,9 @@ private:
     static constexpr std::uint64_t NotifyOffset = 0x1000;
     static constexpr std::uint64_t IsrOffset = 0x2000;
     static constexpr std::uint64_t DeviceCfgOffset = 0x3000;
+    static constexpr std::uint64_t MsixTableOffset = 0x4000;
+    static constexpr std::uint64_t MsixPbaOffset = 0x5000;
+    static constexpr std::uint16_t NoMsixVector = 0xffff;
 
     [[nodiscard]] std::uint64_t commonRead(std::uint64_t offset, std::uint8_t size) const;
     void commonWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value);
@@ -63,8 +68,23 @@ private:
     [[nodiscard]] const VirtQueue* selectedQueue() const;
     void resetTransport();
 
+    [[nodiscard]] std::uint64_t msixTableRead(std::uint64_t offset, std::uint8_t size) const;
+    void msixTableWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value);
+    [[nodiscard]] std::uint64_t pbaRead(std::uint64_t offset, std::uint8_t size) const;
+    [[nodiscard]] std::uint32_t msixEntryDword(std::uint16_t vector, std::uint8_t dword) const;
+    [[nodiscard]] bool msixVectorMasked(std::uint16_t vector) const;
+    void raiseQueueInterrupt(std::uint16_t queueIndex);
+    void deliverInterrupt(std::uint16_t vector);
+    void deliverPending(std::uint16_t vector);
+
     PciConfigSpace m_configSpace;
     std::vector<VirtQueue> m_queues;
+    MsiController* m_msi { nullptr };
+    std::vector<std::uint8_t> m_msixTable;
+    std::vector<std::uint8_t> m_msixPba;
+    std::vector<std::uint16_t> m_queueVectors;
+    std::uint16_t m_msixTableSize { 0 };
+    std::uint16_t m_configVector { NoMsixVector };
     std::uint64_t m_deviceFeatures { 0 };
     std::uint32_t m_deviceFeatureSelect { 0 };
     std::uint32_t m_driverFeatureSelect { 0 };

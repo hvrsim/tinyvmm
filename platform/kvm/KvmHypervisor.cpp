@@ -53,6 +53,12 @@ std::unique_ptr<Hypervisor> KvmHypervisor::create()
         throwErrno("KVM_GET_VCPU_MMAP_SIZE");
     }
 
+    if (::ioctl(kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_SIGNAL_MSI) <= 0) {
+        ::close(vmFd);
+        ::close(kvmFd);
+        throw std::runtime_error("KVM does not support KVM_CAP_SIGNAL_MSI");
+    }
+
     return std::unique_ptr<Hypervisor>(new KvmHypervisor(kvmFd, vmFd, static_cast<std::size_t>(mmapSize)));
 }
 
@@ -96,6 +102,24 @@ void KvmHypervisor::mapMemory(const MemoryRegion& region)
 
     if (::ioctl(m_vmFd, KVM_SET_USER_MEMORY_REGION, &kvmRegion) < 0)
         throwErrno("KVM_SET_USER_MEMORY_REGION");
+}
+
+// Injects a message-signalled interrupt by handing KVM the address/data pair the
+// guest programmed into the device's MSI-X table. With the in-kernel local APIC,
+// KVM routes it straight to the destination vCPU on the next entry.
+void KvmHypervisor::signalMsi(std::uint64_t address, std::uint32_t data)
+{
+    kvm_msi msi {
+        .address_lo = static_cast<std::uint32_t>(address),
+        .address_hi = static_cast<std::uint32_t>(address >> 32),
+        .data = data,
+        .flags = 0,
+        .devid = 0,
+        .pad = {},
+    };
+
+    if (::ioctl(m_vmFd, KVM_SIGNAL_MSI, &msi) < 0)
+        throwErrno("KVM_SIGNAL_MSI");
 }
 
 // Copies the host-supported CPUID leaves into the vCPU. Without this the guest

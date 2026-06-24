@@ -203,11 +203,11 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
 
     std::optional<VirtioBlk> disk;
     if (!diskPath.empty()) {
-        disk.emplace(diskPath, machine.guestRam());
+        disk.emplace(diskPath, machine.guestRam(), machine.msiController());
         pciHostBridge.addDevice(0, 1, 0, *disk);
     }
     if (consoles.virtioEnabled) {
-        virtioConsole.emplace(consoles.virtio, machine.guestRam());
+        virtioConsole.emplace(consoles.virtio, machine.guestRam(), machine.msiController());
         pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
     }
 
@@ -249,7 +249,7 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
     if (consoles.virtioEnabled) {
-        virtioConsole.emplace(consoles.virtio, machine.guestRam());
+        virtioConsole.emplace(consoles.virtio, machine.guestRam(), machine.msiController());
         pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
     }
 
@@ -286,7 +286,7 @@ int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
         machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
         machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
         machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
-        virtioConsole.emplace(consoles.virtio, machine.guestRam());
+        virtioConsole.emplace(consoles.virtio, machine.guestRam(), machine.msiController());
         pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
     }
 

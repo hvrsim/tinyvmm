@@ -23,6 +23,10 @@ public:
         bool prefetchable = false, std::uint64_t base = 0);
     std::uint8_t addCapability(std::span<const std::uint8_t> capability);
 
+    // Adds an MSI-X capability describing a table of tableSize vectors and its
+    // pending-bit array, both living in BAR `bir` at the given byte offsets.
+    void addMsixCapability(std::uint16_t tableSize, std::uint8_t bir, std::uint32_t tableOffset, std::uint32_t pbaOffset);
+
     [[nodiscard]] std::uint32_t read(std::uint16_t offset, std::uint8_t size) const;
     void write(std::uint16_t offset, std::uint8_t size, std::uint32_t value);
 
@@ -33,6 +37,9 @@ public:
     [[nodiscard]] bool ioSpaceEnabled() const;
     [[nodiscard]] bool memorySpaceEnabled() const;
     [[nodiscard]] bool busMasterEnabled() const;
+
+    [[nodiscard]] bool msixEnabled() const;
+    [[nodiscard]] bool msixFunctionMasked() const;
 
 private:
     static constexpr std::uint16_t CommandOffset = 0x04;
@@ -61,6 +68,7 @@ private:
     std::array<BarState, PciBarCount> m_bars {};
     std::uint8_t m_nextCapabilityOffset { 0x40 };
     std::uint8_t m_lastCapabilityOffset { 0 };
+    std::uint8_t m_msixCapOffset { 0 };
     std::uint8_t m_probeBarIndex { InvalidBarIndex };
 };
 

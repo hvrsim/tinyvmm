@@ -20,8 +20,8 @@ namespace {
 
 } // namespace
 
-VirtioConsole::VirtioConsole(ConsoleOutput& output, std::span<std::uint8_t> guestRam)
-    : VirtioPciDevice(virtioConsoleConfig(), guestRam)
+VirtioConsole::VirtioConsole(ConsoleOutput& output, std::span<std::uint8_t> guestRam, MsiController* msi)
+    : VirtioPciDevice(virtioConsoleConfig(), guestRam, msi)
     , m_output(output)
 {
 }

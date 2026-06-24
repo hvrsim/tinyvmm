@@ -10,6 +10,7 @@ namespace tinyvmm {
 struct MemoryRegion;
 class IoBus;
 class MmioBus;
+class MsiController;
 
 // Abstract hardware-acceleration backend. Each platform (KVM, WHPX, ...) provides
 // a concrete implementation under platform/. The active backend is selected at
@@ -19,6 +20,10 @@ public:
     virtual ~Hypervisor() = default;
 
     [[nodiscard]] virtual std::string_view name() const = 0;
+
+    // The MSI controller used to deliver message-signalled interrupts, or nullptr
+    // if the backend cannot inject interrupts. Valid for the backend's lifetime.
+    [[nodiscard]] virtual MsiController* msiController() { return nullptr; }
 
     // Optional: bring up an interrupt controller / system timer (e.g. an
     // in-kernel PIC/IOAPIC/LAPIC and PIT). Must be called before createVcpu().

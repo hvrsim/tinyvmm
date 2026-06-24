@@ -17,7 +17,7 @@ public:
     static constexpr std::uint16_t PciDeviceId = 0x1043;
     static constexpr std::uint16_t QueueSize = 256;
 
-    VirtioConsole(ConsoleOutput& output, std::span<std::uint8_t> guestRam);
+    VirtioConsole(ConsoleOutput& output, std::span<std::uint8_t> guestRam, MsiController* msi);
 
 private:
     enum class QueueIndex : std::uint16_t {

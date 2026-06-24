@@ -12,6 +12,10 @@ namespace {
     constexpr std::uint16_t CommandBusMaster = 1u << 2;
     constexpr std::uint16_t StatusCapabilitiesList = 1u << 4;
 
+    constexpr std::uint8_t CapabilityIdMsix = 0x11;
+    constexpr std::uint8_t MsixControlEnable = 0x80; // High byte of message control: bit 15.
+    constexpr std::uint8_t MsixControlFunctionMask = 0x40; // High byte of message control: bit 14.
+
     [[nodiscard]] constexpr std::uint8_t alignCapabilityOffset(std::uint8_t offset)
     {
         return static_cast<std::uint8_t>((offset + 3u) & ~3u);
@@ -105,6 +109,32 @@ std::uint8_t PciConfigSpace::addCapability(std::span<const std::uint8_t> capabil
     return offset;
 }
 
+void PciConfigSpace::addMsixCapability(std::uint16_t tableSize, std::uint8_t bir, std::uint32_t tableOffset, std::uint32_t pbaOffset)
+{
+    if (tableSize == 0 || tableSize > 2048)
+        throw std::invalid_argument("MSI-X table size must be 1..2048");
+    if ((bir & ~0x7u) != 0)
+        throw std::invalid_argument("MSI-X BIR must be a BAR index 0..7");
+    if ((tableOffset & 0x7u) != 0 || (pbaOffset & 0x7u) != 0)
+        throw std::invalid_argument("MSI-X table and PBA offsets must be 8-byte aligned");
+
+    std::array<std::uint8_t, 12> capability {};
+    capability[0] = CapabilityIdMsix;
+    // Message control: Table Size encoded as N-1 in bits 0..10; Enable and
+    // Function Mask (bits 15/14) start clear.
+    const std::uint16_t messageControl = static_cast<std::uint16_t>(tableSize - 1);
+    capability[2] = static_cast<std::uint8_t>(messageControl);
+    capability[3] = static_cast<std::uint8_t>(messageControl >> 8);
+    const std::uint32_t tableField = (tableOffset & ~0x7u) | (bir & 0x7u);
+    const std::uint32_t pbaField = (pbaOffset & ~0x7u) | (bir & 0x7u);
+    for (std::size_t i = 0; i < 4; ++i) {
+        capability[4 + i] = static_cast<std::uint8_t>(tableField >> (8 * i));
+        capability[8 + i] = static_cast<std::uint8_t>(pbaField >> (8 * i));
+    }
+
+    m_msixCapOffset = addCapability(capability);
+}
+
 std::uint32_t PciConfigSpace::read(std::uint16_t offset, std::uint8_t size) const
 {
     std::uint32_t value = 0;
@@ -128,6 +158,12 @@ void PciConfigSpace::write(std::uint16_t offset, std::uint8_t size, std::uint32_
             writeCommandByte(byteOffset, byte);
         else if (byteOffset == 0x3c)
             m_config[byteOffset] = byte; // Interrupt line is guest-programmable.
+        else if (m_msixCapOffset != 0 && byteOffset == m_msixCapOffset + 3) {
+            // High byte of MSI-X message control: only Enable (bit 15) and
+            // Function Mask (bit 14) are writable; the table-size bits are not.
+            constexpr std::uint8_t writableBits = MsixControlEnable | MsixControlFunctionMask;
+            m_config[byteOffset] = static_cast<std::uint8_t>((m_config[byteOffset] & ~writableBits) | (byte & writableBits));
+        }
     }
 }
 
@@ -171,6 +207,16 @@ bool PciConfigSpace::memorySpaceEnabled() const
 bool PciConfigSpace::busMasterEnabled() const
 {
     return (getLe16(m_config, CommandOffset) & CommandBusMaster) != 0;
+}
+
+bool PciConfigSpace::msixEnabled() const
+{
+    return m_msixCapOffset != 0 && (m_config[m_msixCapOffset + 3] & MsixControlEnable) != 0;
+}
+
+bool PciConfigSpace::msixFunctionMasked() const
+{
+    return m_msixCapOffset != 0 && (m_config[m_msixCapOffset + 3] & MsixControlFunctionMask) != 0;
 }
 
 void PciConfigSpace::writeCommandByte(std::uint16_t offset, std::uint8_t value)
