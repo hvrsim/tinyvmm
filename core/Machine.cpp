@@ -481,6 +481,11 @@ void Machine::addMmioDevice(std::uint64_t base, std::uint64_t size, MmioDevice& 
     m_mmioBus.registerDevice(base, size, device);
 }
 
+void Machine::attachConsole(Console& console)
+{
+    m_consoleHost.registerConsole(console);
+}
+
 void Machine::loadImage(std::span<const std::uint8_t> image, std::uint64_t guestAddress)
 {
     if (guestAddress > m_memory.size() || image.size() > m_memory.size() - guestAddress)
@@ -491,6 +496,14 @@ void Machine::loadImage(std::span<const std::uint8_t> image, std::uint64_t guest
 
 void Machine::run()
 {
+    // The console event loop runs alongside the vCPU and is always stopped (and
+    // the terminal restored) before run() returns, even if the guest faults.
+    m_consoleHost.start();
+    struct ConsoleHostGuard {
+        ConsoleHost& host;
+        ~ConsoleHostGuard() { host.stop(); }
+    } guard { m_consoleHost };
+
     std::unique_ptr<Vcpu> vcpu = m_hypervisor->createVcpu(m_ioBus, m_mmioBus, m_vcpuConfig);
     vcpu->run();
 }

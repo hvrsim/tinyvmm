@@ -1,0 +1,272 @@
+#include "core/ConsoleHost.h"
+
+#include "core/Console.h"
+#include "core/Logging.h"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <csignal>
+#include <cstdint>
+#include <cstring>
+#include <exception>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
+
+namespace tinyvmm {
+
+#ifndef _WIN32
+
+namespace {
+
+    // There is a single controlling terminal, so its pre-raw state lives in one
+    // place the async-signal handler can reach to restore it before the process
+    // dies on an uncaught Ctrl-C / kill.
+    termios g_savedTermios {};
+    volatile std::sig_atomic_t g_rawModeActive = 0;
+    int g_rawModeFd = -1;
+
+    void restoreTerminal()
+    {
+        if (g_rawModeActive) {
+            ::tcsetattr(g_rawModeFd, TCSANOW, &g_savedTermios);
+            g_rawModeActive = 0;
+        }
+    }
+
+    extern "C" void terminalSignalHandler(int signalNumber)
+    {
+        restoreTerminal();
+        ::signal(signalNumber, SIG_DFL);
+        ::raise(signalNumber);
+    }
+
+} // namespace
+
+// Mirrors QEMU's chardev/char-stdio.c term_init/term_exit: cbreak input, no
+// echo, 8-bit clean, one byte minimum per read, so the guest sees keystrokes
+// immediately and the host never echoes them. ISIG is left enabled (QEMU's
+// stdio signal=on default) so Ctrl-C still interrupts tinyvmm; the installed
+// handler puts the terminal back first so the shell is never left in raw mode.
+class TerminalRawMode {
+public:
+    explicit TerminalRawMode(int fd)
+        : m_fd(fd)
+    {
+        if (::tcgetattr(m_fd, &m_original) < 0)
+            return;
+
+        g_savedTermios = m_original;
+        g_rawModeFd = m_fd;
+
+        termios raw = m_original;
+        raw.c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+        raw.c_oflag |= OPOST;
+        raw.c_lflag &= ~(ECHO | ECHONL | ICANON | IEXTEN);
+        raw.c_cflag &= ~(CSIZE | PARENB);
+        raw.c_cflag |= CS8;
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        if (::tcsetattr(m_fd, TCSANOW, &raw) < 0)
+            return;
+
+        m_active = true;
+        g_rawModeActive = 1;
+        installSignalHandlers();
+    }
+
+    ~TerminalRawMode()
+    {
+        if (m_active) {
+            ::tcsetattr(m_fd, TCSANOW, &m_original);
+            g_rawModeActive = 0;
+        }
+    }
+
+    TerminalRawMode(const TerminalRawMode&) = delete;
+    TerminalRawMode& operator=(const TerminalRawMode&) = delete;
+
+private:
+    static void installSignalHandlers()
+    {
+        struct sigaction action {};
+        action.sa_handler = terminalSignalHandler;
+        ::sigemptyset(&action.sa_mask);
+        action.sa_flags = 0;
+        for (int signalNumber : { SIGINT, SIGTERM, SIGQUIT, SIGHUP })
+            ::sigaction(signalNumber, &action, nullptr);
+    }
+
+    int m_fd { -1 };
+    termios m_original {};
+    bool m_active { false };
+};
+
+#else
+
+class TerminalRawMode {
+public:
+    explicit TerminalRawMode(int) { }
+};
+
+#endif
+
+ConsoleHost::ConsoleHost() = default;
+
+ConsoleHost::~ConsoleHost()
+{
+    stop();
+}
+
+void ConsoleHost::registerConsole(Console& console)
+{
+    m_consoles.push_back(&console);
+}
+
+#ifndef _WIN32
+
+void ConsoleHost::start()
+{
+    if (m_running)
+        return;
+
+    const bool anyInput = std::any_of(m_consoles.begin(), m_consoles.end(),
+        [](const Console* console) { return console->inputEnabled(); });
+    if (!anyInput)
+        return;
+
+    int wake[2];
+    if (::pipe(wake) < 0) {
+        logWarning("console input disabled: cannot create wake pipe: {}", std::strerror(errno));
+        return;
+    }
+    ::fcntl(wake[0], F_SETFL, O_NONBLOCK);
+    m_wakeReadFd = wake[0];
+    m_wakeWriteFd = wake[1];
+
+    for (Console* console : m_consoles) {
+        if (console->inputIsTerminal()) {
+            m_rawMode = std::make_unique<TerminalRawMode>(console->inputDescriptor());
+            break;
+        }
+    }
+
+    m_stopRequested = false;
+    m_running = true;
+    m_thread = std::thread(&ConsoleHost::run, this);
+}
+
+void ConsoleHost::stop()
+{
+    if (!m_running)
+        return;
+
+    m_stopRequested = true;
+    wake();
+    if (m_thread.joinable())
+        m_thread.join();
+    m_running = false;
+
+    m_rawMode.reset();
+
+    if (m_wakeReadFd >= 0) {
+        ::close(m_wakeReadFd);
+        m_wakeReadFd = -1;
+    }
+    if (m_wakeWriteFd >= 0) {
+        ::close(m_wakeWriteFd);
+        m_wakeWriteFd = -1;
+    }
+}
+
+void ConsoleHost::wake()
+{
+    if (m_wakeWriteFd < 0)
+        return;
+
+    const std::uint8_t token = 0;
+    ssize_t result = 0;
+    do {
+        result = ::write(m_wakeWriteFd, &token, 1);
+    } while (result < 0 && errno == EINTR);
+}
+
+void ConsoleHost::run()
+{
+    // Deduplicate input descriptors: a source shared by several consoles (for
+    // instance stdin) is polled once and read by whichever registered first, so
+    // a keystroke is never split across devices.
+    std::vector<Console*> active;
+    std::vector<int> fds;
+    for (Console* console : m_consoles) {
+        if (!console->inputEnabled())
+            continue;
+        const int fd = console->inputDescriptor();
+        if (fd < 0 || std::find(fds.begin(), fds.end(), fd) != fds.end())
+            continue;
+        active.push_back(console);
+        fds.push_back(fd);
+    }
+
+    std::vector<pollfd> pollfds;
+    while (!m_stopRequested) {
+        pollfds.clear();
+        pollfds.push_back({ .fd = m_wakeReadFd, .events = POLLIN, .revents = 0 });
+        for (int fd : fds)
+            pollfds.push_back({ .fd = fd, .events = POLLIN, .revents = 0 });
+
+        const int ready = ::poll(pollfds.data(), static_cast<nfds_t>(pollfds.size()), -1);
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            logWarning("console input loop stopped: poll failed: {}", std::strerror(errno));
+            return;
+        }
+
+        if (pollfds[0].revents & POLLIN) {
+            std::array<std::uint8_t, 64> drain {};
+            while (::read(m_wakeReadFd, drain.data(), drain.size()) > 0) { }
+            if (m_stopRequested)
+                return;
+        }
+
+        for (std::size_t i = fds.size(); i-- > 0;) {
+            const short revents = pollfds[i + 1].revents;
+            if (revents == 0)
+                continue;
+
+            bool keep = true;
+            if (revents & POLLIN) {
+                try {
+                    keep = active[i]->pumpInput();
+                } catch (const std::exception& error) {
+                    logWarning("console input disabled: {}", error.what());
+                    keep = false;
+                }
+            }
+
+            const bool hangup = (revents & (POLLERR | POLLNVAL)) != 0
+                || ((revents & POLLHUP) != 0 && (revents & POLLIN) == 0);
+            if (!keep || hangup) {
+                active.erase(active.begin() + static_cast<std::ptrdiff_t>(i));
+                fds.erase(fds.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+        }
+    }
+}
+
+#else
+
+void ConsoleHost::start() { }
+void ConsoleHost::stop() { }
+void ConsoleHost::wake() { }
+void ConsoleHost::run() { }
+
+#endif
+
+} // namespace tinyvmm

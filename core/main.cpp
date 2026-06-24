@@ -1,13 +1,14 @@
 #include "core/AcpiPlatform.h"
+#include "core/Console.h"
+#include "core/ConsoleStream.h"
 #include "core/Logging.h"
 #include "core/Machine.h"
 #include "devices/acpi/AcpiPm.h"
-#include "devices/console/ConsoleOutput.h"
+#include "devices/char/Cmos.h"
+#include "devices/char/DebugConsole.h"
+#include "devices/char/Uart16550.h"
 #include "devices/debug/DebugExit.h"
 #include "devices/pci/PciHostBridge.h"
-#include "devices/rtc/Cmos.h"
-#include "devices/serial/Uart16550.h"
-#include "devices/tty/DebugConsole.h"
 #include "devices/virtio/VirtioBlk.h"
 #include "devices/virtio/VirtioConsole.h"
 
@@ -64,14 +65,18 @@ struct ConsoleConfig {
     std::vector<ConsoleSpec> specs;
 };
 
-struct ConsoleSet {
-    ConsoleOutputRegistry registry;
-    ConsoleOutput debug;
-    ConsoleOutput serial;
-    ConsoleOutput virtio;
-    bool debugEnabled { false };
-    bool serialEnabled { false };
-    bool virtioEnabled { false };
+// Per-kind host destinations resolved from the command line. Each entry in paths
+// names one host sink ("" means the process stdio); a console with more than one
+// entry fans its output out to all of them.
+struct ConsoleTargets {
+    bool enabled { false };
+    std::vector<std::string> paths;
+};
+
+struct ResolvedConsoles {
+    ConsoleTargets debug;
+    ConsoleTargets serial;
+    ConsoleTargets virtio;
 };
 
 void printUsage(std::string_view program)
@@ -125,7 +130,7 @@ ConsoleSpec parseConsoleSpec(std::string_view value)
     return spec;
 }
 
-ConsoleOutput& outputFor(ConsoleSet& consoles, ConsoleKind kind)
+ConsoleTargets& targetFor(ResolvedConsoles& consoles, ConsoleKind kind)
 {
     switch (kind) {
     case ConsoleKind::Debug:
@@ -138,39 +143,40 @@ ConsoleOutput& outputFor(ConsoleSet& consoles, ConsoleKind kind)
     throw std::invalid_argument("invalid console kind");
 }
 
-bool& enabledFor(ConsoleSet& consoles, ConsoleKind kind)
+// Resolves which consoles to instantiate and where each one's output goes. With
+// no --console flags the supplied defaults are enabled on stdio; otherwise every
+// --console spec enables its kind and appends its host destination.
+ResolvedConsoles resolveConsoles(const ConsoleConfig& config, std::initializer_list<ConsoleKind> defaultKinds)
 {
-    switch (kind) {
-    case ConsoleKind::Debug:
-        return consoles.debugEnabled;
-    case ConsoleKind::Serial:
-        return consoles.serialEnabled;
-    case ConsoleKind::Virtio:
-        return consoles.virtioEnabled;
-    }
-    throw std::invalid_argument("invalid console kind");
-}
-
-void addConsoleTarget(ConsoleSet& consoles, const ConsoleSpec& spec)
-{
-    ConsoleOutput& output = outputFor(consoles, spec.kind);
-    if (spec.filePath.empty())
-        output.addTarget(consoles.registry.stdoutTarget());
-    else
-        output.addTarget(consoles.registry.fileTarget(spec.filePath));
-    enabledFor(consoles, spec.kind) = true;
-}
-
-void configureConsoles(ConsoleSet& consoles, const ConsoleConfig& config, std::initializer_list<ConsoleKind> defaultKinds)
-{
+    ResolvedConsoles consoles;
     if (config.specs.empty()) {
-        for (ConsoleKind kind : defaultKinds)
-            addConsoleTarget(consoles, { .kind = kind, .filePath = {} });
-        return;
+        for (ConsoleKind kind : defaultKinds) {
+            ConsoleTargets& targets = targetFor(consoles, kind);
+            targets.enabled = true;
+            targets.paths.emplace_back();
+        }
+        return consoles;
     }
 
-    for (const ConsoleSpec& spec : config.specs)
-        addConsoleTarget(consoles, spec);
+    for (const ConsoleSpec& spec : config.specs) {
+        ConsoleTargets& targets = targetFor(consoles, spec.kind);
+        targets.enabled = true;
+        targets.paths.push_back(spec.filePath);
+    }
+    return consoles;
+}
+
+// Binds a console's resolved host destinations, sharing one stream per distinct
+// destination via the registry so output is not duplicated and input is not
+// double-read.
+void bindConsoleStreams(Console& console, ConsoleStreamRegistry& registry, const ConsoleTargets& targets)
+{
+    for (const std::string& path : targets.paths) {
+        if (path.empty())
+            console.bindStream(registry.stdio());
+        else
+            console.bindStream(registry.file(path));
+    }
 }
 
 // Direct-boots a PVH kernel or firmware (CloudHv OVMF, a PVH Linux kernel, ...).
@@ -180,8 +186,8 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
 {
     Machine machine(config);
 
-    ConsoleSet consoles;
-    configureConsoles(consoles, consoleConfig, { ConsoleKind::Serial, ConsoleKind::Debug });
+    ConsoleStreamRegistry registry;
+    const ResolvedConsoles consoles = resolveConsoles(consoleConfig, { ConsoleKind::Serial, ConsoleKind::Debug });
 
     std::optional<Uart16550> serialConsole;
     std::optional<DebugConsole> firmwareDebug;
@@ -192,13 +198,17 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
-    if (consoles.serialEnabled) {
-        serialConsole.emplace(consoles.serial, machine.legacyInterruptController());
+    if (consoles.serial.enabled) {
+        serialConsole.emplace(machine.legacyInterruptController());
+        bindConsoleStreams(*serialConsole, registry, consoles.serial);
         machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
+        machine.attachConsole(*serialConsole);
     }
-    if (consoles.debugEnabled) {
-        firmwareDebug.emplace(consoles.debug, DebugConsole::Mode::QemuDebugcon);
+    if (consoles.debug.enabled) {
+        firmwareDebug.emplace(DebugConsole::Mode::QemuDebugcon);
+        bindConsoleStreams(*firmwareDebug, registry, consoles.debug);
         machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, *firmwareDebug);
+        machine.attachConsole(*firmwareDebug);
     }
     machine.addIoDevice(DebugExit::Port, DebugExit::Port, debugExit);
     machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmResetPort, acpiPm);
@@ -212,9 +222,11 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
         disk.emplace(diskPath, machine.guestRam(), machine.msiController());
         pciHostBridge.addDevice(0, 1, 0, *disk);
     }
-    if (consoles.virtioEnabled) {
-        virtioConsole.emplace(consoles.virtio, machine.guestRam(), machine.msiController());
+    if (consoles.virtio.enabled) {
+        virtioConsole.emplace(machine.guestRam(), machine.msiController());
+        bindConsoleStreams(*virtioConsole, registry, consoles.virtio);
         pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
+        machine.attachConsole(*virtioConsole);
     }
 
     logInfo("PVH-booting kernel on the {} backend with {} MiB of RAM",
@@ -232,8 +244,8 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
 {
     Machine machine(config);
 
-    ConsoleSet consoles;
-    configureConsoles(consoles, consoleConfig, { ConsoleKind::Serial, ConsoleKind::Debug });
+    ConsoleStreamRegistry registry;
+    const ResolvedConsoles consoles = resolveConsoles(consoleConfig, { ConsoleKind::Serial, ConsoleKind::Debug });
 
     std::optional<Uart16550> serialConsole;
     std::optional<DebugConsole> firmwareDebug;
@@ -243,22 +255,28 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
-    if (consoles.serialEnabled) {
-        serialConsole.emplace(consoles.serial, machine.legacyInterruptController());
+    if (consoles.serial.enabled) {
+        serialConsole.emplace(machine.legacyInterruptController());
+        bindConsoleStreams(*serialConsole, registry, consoles.serial);
         machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
+        machine.attachConsole(*serialConsole);
     }
-    if (consoles.debugEnabled) {
-        firmwareDebug.emplace(consoles.debug, DebugConsole::Mode::QemuDebugcon);
+    if (consoles.debug.enabled) {
+        firmwareDebug.emplace(DebugConsole::Mode::QemuDebugcon);
+        bindConsoleStreams(*firmwareDebug, registry, consoles.debug);
         machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, *firmwareDebug);
+        machine.attachConsole(*firmwareDebug);
     }
     machine.addIoDevice(Cmos::IndexPort, Cmos::DataPort, cmos);
     machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmResetPort, acpiPm);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
-    if (consoles.virtioEnabled) {
-        virtioConsole.emplace(consoles.virtio, machine.guestRam(), machine.msiController());
+    if (consoles.virtio.enabled) {
+        virtioConsole.emplace(machine.guestRam(), machine.msiController());
+        bindConsoleStreams(*virtioConsole, registry, consoles.virtio);
         pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
+        machine.attachConsole(*virtioConsole);
     }
 
     logInfo("booting firmware on the {} backend with {} MiB of RAM",
@@ -273,8 +291,8 @@ int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
 {
     Machine machine(config);
 
-    ConsoleSet consoles;
-    configureConsoles(consoles, consoleConfig, { ConsoleKind::Debug });
+    ConsoleStreamRegistry registry;
+    const ResolvedConsoles consoles = resolveConsoles(consoleConfig, { ConsoleKind::Debug });
 
     std::optional<DebugConsole> debugConsole;
     std::optional<Uart16550> serialConsole;
@@ -282,20 +300,26 @@ int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
-    if (consoles.debugEnabled) {
-        debugConsole.emplace(consoles.debug, DebugConsole::Mode::Bochs);
+    if (consoles.debug.enabled) {
+        debugConsole.emplace(DebugConsole::Mode::Bochs);
+        bindConsoleStreams(*debugConsole, registry, consoles.debug);
         machine.addIoDevice(DebugConsole::Port, DebugConsole::Port, *debugConsole);
+        machine.attachConsole(*debugConsole);
     }
-    if (consoles.serialEnabled) {
-        serialConsole.emplace(consoles.serial, machine.legacyInterruptController());
+    if (consoles.serial.enabled) {
+        serialConsole.emplace(machine.legacyInterruptController());
+        bindConsoleStreams(*serialConsole, registry, consoles.serial);
         machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
+        machine.attachConsole(*serialConsole);
     }
-    if (consoles.virtioEnabled) {
+    if (consoles.virtio.enabled) {
         machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
         machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
         machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
-        virtioConsole.emplace(consoles.virtio, machine.guestRam(), machine.msiController());
+        virtioConsole.emplace(machine.guestRam(), machine.msiController());
+        bindConsoleStreams(*virtioConsole, registry, consoles.virtio);
         pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
+        machine.attachConsole(*virtioConsole);
     }
 
     machine.loadImage(std::span<const std::uint8_t>(demoPayload), 0);

@@ -1,4 +1,4 @@
-#include "devices/console/ConsoleOutput.h"
+#include "core/ConsoleStream.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -48,22 +48,27 @@ namespace {
         return openOutputFile(path);
     }
 
-    [[nodiscard]] int stdoutFileDescriptor()
+    [[nodiscard]] int stdoutDescriptor()
     {
         return ::_fileno(stdout);
     }
 
-    [[nodiscard]] int stdinFileDescriptor()
+    [[nodiscard]] int stdinDescriptor()
     {
         return -1;
     }
 
-    int closeFileDescriptor(int fd)
+    int closeDescriptor(int fd)
     {
         return ::_close(fd);
     }
 
-    [[nodiscard]] int writeFileDescriptor(int fd, const void* data, std::size_t size)
+    [[nodiscard]] bool descriptorIsTerminal(int)
+    {
+        return false;
+    }
+
+    [[nodiscard]] int writeDescriptor(int fd, const void* data, std::size_t size)
     {
         return ::_write(fd, data, static_cast<unsigned>(std::min<std::size_t>(size, UINT_MAX)));
     }
@@ -97,22 +102,27 @@ namespace {
         return fd;
     }
 
-    [[nodiscard]] int stdoutFileDescriptor()
+    [[nodiscard]] int stdoutDescriptor()
     {
         return STDOUT_FILENO;
     }
 
-    [[nodiscard]] int stdinFileDescriptor()
+    [[nodiscard]] int stdinDescriptor()
     {
         return STDIN_FILENO;
     }
 
-    int closeFileDescriptor(int fd)
+    int closeDescriptor(int fd)
     {
         return ::close(fd);
     }
 
-    [[nodiscard]] ssize_t writeFileDescriptor(int fd, const void* data, std::size_t size)
+    [[nodiscard]] bool descriptorIsTerminal(int fd)
+    {
+        return fd >= 0 && ::isatty(fd) == 1;
+    }
+
+    [[nodiscard]] ssize_t writeDescriptor(int fd, const void* data, std::size_t size)
     {
         return ::write(fd, data, size);
     }
@@ -120,62 +130,61 @@ namespace {
 
 } // namespace
 
-std::shared_ptr<ConsoleOutputTarget> ConsoleOutputTarget::createStdout()
+std::shared_ptr<ConsoleStream> ConsoleStream::stdio()
 {
-    return std::shared_ptr<ConsoleOutputTarget>(new ConsoleOutputTarget(stdoutFileDescriptor(), false, stdinFileDescriptor(), false, true, "stdout"));
+    return std::shared_ptr<ConsoleStream>(new ConsoleStream(stdoutDescriptor(), false, stdinDescriptor(), false, "stdio"));
 }
 
-std::shared_ptr<ConsoleOutputTarget> ConsoleOutputTarget::createFile(std::string_view path)
+std::shared_ptr<ConsoleStream> ConsoleStream::file(std::string_view path)
 {
     std::string ownedPath(path);
     if (isFifo(path)) {
         int fd = openFifo(path);
-        return std::shared_ptr<ConsoleOutputTarget>(new ConsoleOutputTarget(fd, true, fd, false, false, std::move(ownedPath)));
+        return std::shared_ptr<ConsoleStream>(new ConsoleStream(fd, true, fd, false, std::move(ownedPath)));
     }
 
     int fd = openOutputFile(path);
-    return std::shared_ptr<ConsoleOutputTarget>(new ConsoleOutputTarget(fd, true, -1, false, false, std::move(ownedPath)));
+    return std::shared_ptr<ConsoleStream>(new ConsoleStream(fd, true, -1, false, std::move(ownedPath)));
 }
 
-ConsoleOutputTarget::ConsoleOutputTarget(int outputFd, bool ownsOutput, int inputFd, bool ownsInput, bool lineBuffered, std::string key)
+ConsoleStream::ConsoleStream(int outputFd, bool ownsOutput, int inputFd, bool ownsInput, std::string name)
     : m_outputFd(outputFd)
     , m_inputFd(inputFd)
     , m_ownsOutput(ownsOutput)
     , m_ownsInput(ownsInput)
-    , m_lineBuffered(lineBuffered)
-    , m_key(std::move(key))
+    , m_inputIsTerminal(descriptorIsTerminal(inputFd))
+    , m_name(std::move(name))
 {
 }
 
-ConsoleOutputTarget::~ConsoleOutputTarget()
+ConsoleStream::~ConsoleStream()
 {
     if (m_ownsInput && m_inputFd >= 0 && m_inputFd != m_outputFd)
-        closeFileDescriptor(m_inputFd);
+        closeDescriptor(m_inputFd);
     if (m_ownsOutput && m_outputFd >= 0)
-        closeFileDescriptor(m_outputFd);
+        closeDescriptor(m_outputFd);
 }
 
-void ConsoleOutputTarget::write(std::span<const std::uint8_t> bytes)
+void ConsoleStream::write(std::span<const std::uint8_t> bytes)
 {
-    if (bytes.empty())
+    if (bytes.empty() || m_outputFd < 0)
         return;
 
     std::size_t written = 0;
     while (written < bytes.size()) {
-        const auto result = writeFileDescriptor(m_outputFd, bytes.data() + written, bytes.size() - written);
+        const auto result = writeDescriptor(m_outputFd, bytes.data() + written, bytes.size() - written);
         if (result < 0) {
             if (errno == EINTR)
                 continue;
-            throw std::runtime_error(errnoMessage(std::string("failed to write guest console output")
-                + (m_key == "stdout" ? std::string() : " to '" + m_key + "'")));
+            throw std::runtime_error(errnoMessage("failed to write guest console output to '" + m_name + "'"));
         }
         if (result == 0)
-            throw std::runtime_error("failed to write guest console output");
+            throw std::runtime_error("failed to write guest console output to '" + m_name + "'");
         written += static_cast<std::size_t>(result);
     }
 }
 
-std::size_t ConsoleOutputTarget::read(std::span<std::uint8_t> bytes)
+std::size_t ConsoleStream::read(std::span<std::uint8_t> bytes)
 {
     if (m_inputFd < 0 || m_inputClosed || bytes.empty())
         return 0;
@@ -183,6 +192,9 @@ std::size_t ConsoleOutputTarget::read(std::span<std::uint8_t> bytes)
 #ifdef _WIN32
     return 0;
 #else
+    // A non-blocking read guarded by a zero-timeout poll so we never stall the
+    // event loop, even if a shared descriptor was drained by another reader
+    // between readiness notification and this call.
     pollfd descriptor {
         .fd = m_inputFd,
         .events = POLLIN,
@@ -200,8 +212,7 @@ std::size_t ConsoleOutputTarget::read(std::span<std::uint8_t> bytes)
     if (result < 0) {
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
             return 0;
-        throw std::runtime_error(errnoMessage(std::string("failed to read guest console input")
-            + (m_key == "stdout" ? std::string() : " from '" + m_key + "'")));
+        throw std::runtime_error(errnoMessage("failed to read guest console input from '" + m_name + "'"));
     }
     if (result == 0) {
         m_inputClosed = true;
@@ -211,63 +222,24 @@ std::size_t ConsoleOutputTarget::read(std::span<std::uint8_t> bytes)
 #endif
 }
 
-std::shared_ptr<ConsoleOutputTarget> ConsoleOutputRegistry::stdoutTarget()
+std::shared_ptr<ConsoleStream> ConsoleStreamRegistry::stdio()
 {
-    if (!m_stdout)
-        m_stdout = ConsoleOutputTarget::createStdout();
-    return m_stdout;
+    if (!m_stdio)
+        m_stdio = ConsoleStream::stdio();
+    return m_stdio;
 }
 
-std::shared_ptr<ConsoleOutputTarget> ConsoleOutputRegistry::fileTarget(std::string_view path)
+std::shared_ptr<ConsoleStream> ConsoleStreamRegistry::file(std::string_view path)
 {
-    const auto match = std::find_if(m_files.begin(), m_files.end(), [path](const auto& target) {
-        return target->key() == path;
+    const auto match = std::find_if(m_files.begin(), m_files.end(), [path](const auto& stream) {
+        return stream->name() == path;
     });
     if (match != m_files.end())
         return *match;
 
-    std::shared_ptr<ConsoleOutputTarget> target = ConsoleOutputTarget::createFile(path);
-    m_files.push_back(target);
-    return target;
-}
-
-void ConsoleOutput::addTarget(std::shared_ptr<ConsoleOutputTarget> target)
-{
-    if (!target)
-        return;
-
-    const auto match = std::find(m_targets.begin(), m_targets.end(), target);
-    if (match == m_targets.end())
-        m_targets.push_back(std::move(target));
-}
-
-bool ConsoleOutput::readable() const
-{
-    return std::any_of(m_targets.begin(), m_targets.end(), [](const auto& target) {
-        return target->readable();
-    });
-}
-
-void ConsoleOutput::writeByte(std::uint8_t byte)
-{
-    write({ &byte, 1 });
-}
-
-void ConsoleOutput::write(std::span<const std::uint8_t> bytes)
-{
-    for (const auto& target : m_targets)
-        target->write(bytes);
-}
-
-std::size_t ConsoleOutput::read(std::span<std::uint8_t> bytes)
-{
-    std::size_t total = 0;
-    for (const auto& target : m_targets) {
-        total += target->read(bytes.subspan(total));
-        if (total == bytes.size())
-            break;
-    }
-    return total;
+    std::shared_ptr<ConsoleStream> stream = ConsoleStream::file(path);
+    m_files.push_back(stream);
+    return stream;
 }
 
 } // namespace tinyvmm

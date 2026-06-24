@@ -1,14 +1,12 @@
 #pragma once
 
+#include "core/Console.h"
 #include "core/IoDevice.h"
-#include "devices/console/ConsoleOutput.h"
 
-#include <array>
-#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <mutex>
-#include <thread>
+#include <span>
 
 namespace tinyvmm {
 
@@ -16,18 +14,22 @@ class LegacyInterruptController;
 
 // NS16550A-compatible UART (COM1 @ 0x3F8). The model implements the programmer
 // visible register set, divisor latch, FIFOs, loopback mode, host-backed
-// receive data, and interrupt identification state.
-class Uart16550 final : public IoDevice {
+// receive data, and interrupt identification state. Host input arrives through
+// the Console base's receive() callback (driven by the core ConsoleHost loop).
+class Uart16550 final : public IoDevice, public Console {
 public:
     static constexpr std::uint16_t Com1Base = 0x3f8;
     static constexpr std::uint16_t PortCount = 8;
     static constexpr std::uint8_t Irq = 4;
 
-    explicit Uart16550(ConsoleOutput& output, LegacyInterruptController* interruptController = nullptr);
+    explicit Uart16550(LegacyInterruptController* interruptController = nullptr);
     ~Uart16550() override;
 
     [[nodiscard]] std::uint32_t ioRead(std::uint16_t port, std::uint8_t size) override;
     void ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value) override;
+
+protected:
+    void receive(std::span<const std::uint8_t> bytes) override;
 
 private:
     enum class Register : std::uint16_t {
@@ -56,14 +58,10 @@ private:
     void enqueueReceivedByte(std::uint8_t value);
     void clearReceiveFifo();
     void transmit(std::uint8_t value);
-    void inputLoop();
 
-    ConsoleOutput& m_output;
     LegacyInterruptController* m_interruptController { nullptr };
     std::deque<std::uint8_t> m_receiveFifo;
     std::mutex m_mutex;
-    std::thread m_inputThread;
-    std::atomic_bool m_stopInput { false };
     std::uint8_t m_interruptEnable { 0 };
     std::uint8_t m_fifoControl { 0 };
     std::uint8_t m_lineControl { 0x03 }; // 8 data bits, no parity, 1 stop bit.

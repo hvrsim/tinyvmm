@@ -1,19 +1,11 @@
 #include "devices/virtio/VirtioConsole.h"
 
-#include "core/Logging.h"
-
 #include <algorithm>
-#include <array>
-#include <chrono>
-#include <exception>
 #include <span>
 
 namespace tinyvmm {
 
 namespace {
-
-    constexpr std::size_t InputBufferSize = 256;
-    constexpr std::chrono::milliseconds InputPollInterval { 10 };
 
     VirtioPciDeviceConfig virtioConsoleConfig()
     {
@@ -31,20 +23,13 @@ namespace {
 
 } // namespace
 
-VirtioConsole::VirtioConsole(ConsoleOutput& output, std::span<std::uint8_t> guestRam, MsiController* msi)
+VirtioConsole::VirtioConsole(std::span<std::uint8_t> guestRam, MsiController* msi)
     : VirtioPciDevice(virtioConsoleConfig(), guestRam, msi)
-    , m_output(output)
+    , Console(true)
 {
-    if (m_output.readable())
-        m_inputThread = std::thread(&VirtioConsole::inputLoop, this);
 }
 
-VirtioConsole::~VirtioConsole()
-{
-    m_stopInput = true;
-    if (m_inputThread.joinable())
-        m_inputThread.join();
-}
+VirtioConsole::~VirtioConsole() = default;
 
 std::uint64_t VirtioConsole::deviceConfigRead(std::uint64_t, std::uint8_t) const
 {
@@ -131,37 +116,23 @@ void VirtioConsole::writeDescriptor(const VirtQueueDescriptor& descriptor, VirtQ
 
     std::span<const std::uint8_t> bytes = queue.readableBytes(descriptor.address, descriptor.length);
     if (!bytes.empty())
-        m_output.write(bytes);
+        write(bytes);
 }
 
-void VirtioConsole::inputLoop()
+// Host input from the core console loop. Runs on the ConsoleHost thread, so the
+// pending-input buffer and receive virtqueue are guarded by m_mutex against the
+// vCPU thread. Any newly satisfied receive buffers raise the queue interrupt.
+void VirtioConsole::receive(std::span<const std::uint8_t> bytes)
 {
-    std::array<std::uint8_t, InputBufferSize> buffer {};
-    while (!m_stopInput) {
-        std::size_t bytesRead = 0;
-        try {
-            bytesRead = m_output.read(buffer);
-        } catch (const std::exception& error) {
-            logWarning("virtio console input disabled: {}", error.what());
-            return;
-        }
-
-        if (bytesRead == 0) {
-            std::this_thread::sleep_for(InputPollInterval);
-            continue;
-        }
-
-        bool deliveredInput = false;
-        {
-            std::lock_guard lock(m_mutex);
-            for (std::uint8_t byte : std::span(buffer).first(bytesRead))
-                m_pendingInput.push_back(byte);
-            deliveredInput = flushReceiveQueue();
-        }
-
-        if (deliveredInput)
-            raiseQueueInterrupt(static_cast<std::uint16_t>(QueueIndex::ReceiveQueue));
+    bool deliveredInput = false;
+    {
+        std::lock_guard lock(m_mutex);
+        m_pendingInput.insert(m_pendingInput.end(), bytes.begin(), bytes.end());
+        deliveredInput = flushReceiveQueue();
     }
+
+    if (deliveredInput)
+        raiseQueueInterrupt(static_cast<std::uint16_t>(QueueIndex::ReceiveQueue));
 }
 
 } // namespace tinyvmm

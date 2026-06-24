@@ -1,4 +1,4 @@
-#include "devices/rtc/Cmos.h"
+#include "devices/char/Cmos.h"
 
 #include <algorithm>
 #include <chrono>

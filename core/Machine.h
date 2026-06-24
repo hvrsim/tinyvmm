@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/ConsoleHost.h"
 #include "core/GuestMemory.h"
 #include "core/Hypervisor.h"
 #include "core/IoBus.h"
@@ -17,6 +18,7 @@
 
 namespace tinyvmm {
 
+class Console;
 class IoDevice;
 class LegacyInterruptController;
 class MmioDevice;
@@ -39,6 +41,7 @@ public:
 
     void addIoDevice(std::uint16_t firstPort, std::uint16_t lastPort, IoDevice& device);
     void addMmioDevice(std::uint64_t base, std::uint64_t size, MmioDevice& device);
+    void attachConsole(Console& console);
     void loadImage(std::span<const std::uint8_t> image, std::uint64_t guestAddress);
     void run();
 
@@ -55,6 +58,7 @@ private:
     GuestMemory m_memory;
     IoBus m_ioBus;
     MmioBus m_mmioBus;
+    ConsoleHost m_consoleHost;
     std::optional<MappedFile> m_firmware;
     std::optional<MappedFile> m_kernel;
     std::optional<MappedFile> m_initrd;

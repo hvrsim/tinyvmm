@@ -1,11 +1,11 @@
-#include "devices/serial/Uart16550.h"
+#include "devices/char/Uart16550.h"
 
 #include "core/LegacyInterruptController.h"
 #include "core/Logging.h"
 
 #include <algorithm>
-#include <chrono>
 #include <exception>
+#include <span>
 
 namespace tinyvmm {
 
@@ -53,8 +53,6 @@ namespace {
     constexpr std::uint8_t MsrDeltaMask = 0x0f;
 
     constexpr std::size_t FifoCapacity = 16;
-    constexpr std::size_t InputBufferSize = 64;
-    constexpr std::chrono::milliseconds InputPollInterval { 10 };
 
     [[nodiscard]] std::uint8_t fifoCapacity(bool fifoEnabled)
     {
@@ -63,19 +61,14 @@ namespace {
 
 } // namespace
 
-Uart16550::Uart16550(ConsoleOutput& output, LegacyInterruptController* interruptController)
-    : m_output(output)
+Uart16550::Uart16550(LegacyInterruptController* interruptController)
+    : Console(true)
     , m_interruptController(interruptController)
 {
-    if (m_output.readable())
-        m_inputThread = std::thread(&Uart16550::inputLoop, this);
 }
 
 Uart16550::~Uart16550()
 {
-    m_stopInput = true;
-    if (m_inputThread.joinable())
-        m_inputThread.join();
     if (m_irqAsserted && m_interruptController) {
         try {
             m_interruptController->setIrqLine(Irq, false);
@@ -107,8 +100,9 @@ std::uint8_t Uart16550::readRegister(std::uint16_t offset)
     case Register::Data: {
         if (divisorLatchActive())
             return m_divisorLow;
-        if (m_receiveFifo.empty())
+        if (m_receiveFifo.empty()) {
             return 0;
+        }
         const std::uint8_t value = m_receiveFifo.front();
         m_receiveFifo.pop_front();
         updateInterruptLine();
@@ -293,31 +287,17 @@ void Uart16550::transmit(std::uint8_t value)
         enqueueReceivedByte(value);
         return;
     }
-    m_output.writeByte(value);
+    writeByte(value);
     updateInterruptLine();
 }
 
-void Uart16550::inputLoop()
+// Host input from the core console loop. Runs on the ConsoleHost thread, so the
+// receive FIFO and interrupt line are guarded by m_mutex against the vCPU thread.
+void Uart16550::receive(std::span<const std::uint8_t> bytes)
 {
-    std::array<std::uint8_t, InputBufferSize> buffer {};
-    while (!m_stopInput) {
-        std::size_t bytesRead = 0;
-        try {
-            bytesRead = m_output.read(buffer);
-        } catch (const std::exception& error) {
-            logWarning("serial console input disabled: {}", error.what());
-            return;
-        }
-
-        if (bytesRead == 0) {
-            std::this_thread::sleep_for(InputPollInterval);
-            continue;
-        }
-
-        std::lock_guard lock(m_mutex);
-        for (std::uint8_t byte : std::span(buffer).first(bytesRead))
-            enqueueReceivedByte(byte);
-    }
+    std::lock_guard lock(m_mutex);
+    for (std::uint8_t byte : bytes)
+        enqueueReceivedByte(byte);
 }
 
 } // namespace tinyvmm

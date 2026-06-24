@@ -35,10 +35,11 @@ smallest smoke tests. The **WHPX** (Windows) backend is scaffolded.
 
 - `core/` — hypervisor model and interfaces (`Machine`, `Hypervisor`, `Vcpu`,
   `GuestMemory`, `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`,
-  `PciDevice`/`PciConfigSpace`, the PVH boot protocol and ELF loader).
-- `devices/` — device emulation: `console/ConsoleOutput`, `serial/Uart16550`,
+  `PciDevice`/`PciConfigSpace`, the `Console`/`ConsoleStream`/`ConsoleHost`
+  console abstraction, the PVH boot protocol and ELF loader).
+- `devices/` — device emulation: `char/Uart16550`/`DebugConsole`/`Cmos`,
   `pci/PciHostBridge`, `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`/
-  `VirtioConsole`, `rtc/Cmos`, `tty/DebugConsole`, `debug/DebugExit`.
+  `VirtioConsole`, `debug/DebugExit`.
 - `platform/` — OS-specific backends (`kvm/`, `whpx/`, `null/`) selected at
   configure time, plus the backend factory.
 - `scripts/` — helpers to generate bootable test artifacts.

@@ -1,9 +1,8 @@
 target_sources(tinyvmm PRIVATE
     acpi/AcpiPm.cpp
-    console/ConsoleOutput.cpp
-    tty/DebugConsole.cpp
-    serial/Uart16550.cpp
-    rtc/Cmos.cpp
+    char/DebugConsole.cpp
+    char/Uart16550.cpp
+    char/Cmos.cpp
     pci/PciHostBridge.cpp
     debug/DebugExit.cpp
     virtio/VirtQueue.cpp

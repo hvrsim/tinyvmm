@@ -1,4 +1,4 @@
-#include "devices/tty/DebugConsole.h"
+#include "devices/char/DebugConsole.h"
 
 #include <algorithm>
 #include <array>
@@ -16,8 +16,8 @@ namespace {
 
 } // namespace
 
-DebugConsole::DebugConsole(ConsoleOutput& output, Mode mode)
-    : m_output(output)
+DebugConsole::DebugConsole(Mode mode)
+    : Console(false)
     , m_mode(mode)
 {
 }
@@ -35,7 +35,7 @@ void DebugConsole::ioWrite(std::uint16_t, std::uint8_t size, std::uint32_t value
     const std::uint8_t byteCount = std::min<std::uint8_t>(size, bytes.size());
     for (std::uint8_t i = 0; i < byteCount; ++i)
         bytes[i] = static_cast<std::uint8_t>(value >> (i * 8));
-    m_output.write({ bytes.data(), byteCount });
+    write({ bytes.data(), byteCount });
 }
 
 } // namespace tinyvmm
