@@ -37,6 +37,7 @@ public:
     void dwordMemory(std::uint32_t min, std::uint32_t max);
     void qwordMemory(std::uint64_t min, std::uint64_t max);
     void wordIo(std::uint16_t min, std::uint16_t max);
+    void irqNoFlags(std::uint8_t irq);
 
 private:
     void appendByte(std::uint8_t value) { m_bytes.push_back(value); }

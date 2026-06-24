@@ -23,6 +23,7 @@ namespace {
     constexpr std::uint8_t DeviceOp = 0x82;
 
     constexpr std::uint8_t IoPortDesc = 0x47;
+    constexpr std::uint8_t IrqNoFlagsDesc = 0x22;
     constexpr std::uint8_t EndTag = 0x79;
     constexpr std::uint8_t Memory32FixedDesc = 0x86;
     constexpr std::uint8_t DWordAddrSpaceDesc = 0x87;
@@ -332,6 +333,17 @@ void AmlBuilder::ioPort(std::uint16_t min, std::uint16_t max, std::uint8_t align
     appendByte(static_cast<std::uint8_t>(max >> 8));
     appendByte(alignment);
     appendByte(length);
+}
+
+void AmlBuilder::irqNoFlags(std::uint8_t irq)
+{
+    if (irq > 15)
+        throw std::invalid_argument("AML IRQ descriptor supports only ISA IRQs 0-15");
+
+    const std::uint16_t mask = static_cast<std::uint16_t>(1u << irq);
+    appendByte(IrqNoFlagsDesc);
+    appendByte(static_cast<std::uint8_t>(mask));
+    appendByte(static_cast<std::uint8_t>(mask >> 8));
 }
 
 } // namespace tinyvmm

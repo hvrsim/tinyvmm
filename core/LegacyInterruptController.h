@@ -4,9 +4,9 @@
 
 namespace tinyvmm {
 
-// Injects level-triggered legacy ISA interrupts through the platform interrupt
-// controller. Devices assert a line while an interrupt condition is pending and
-// deassert it once the guest observes or clears that condition.
+// Drives legacy ISA interrupt lines through the platform interrupt controller.
+// Devices can hold a level-triggered line asserted or pulse an edge-triggered
+// line by asserting and then deasserting it.
 class LegacyInterruptController {
 public:
     virtual ~LegacyInterruptController() = default;

@@ -189,7 +189,7 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
     ConsoleStreamRegistry registry;
     const ResolvedConsoles consoles = resolveConsoles(consoleConfig, { ConsoleKind::Serial, ConsoleKind::Debug });
 
-    std::optional<Uart16550> serialConsole;
+    Uart16550 serialConsole(machine.legacyInterruptController());
     std::optional<DebugConsole> firmwareDebug;
     std::optional<VirtioConsole> virtioConsole;
     DebugExit debugExit;
@@ -198,11 +198,10 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
+    machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
     if (consoles.serial.enabled) {
-        serialConsole.emplace(machine.legacyInterruptController());
-        bindConsoleStreams(*serialConsole, registry, consoles.serial);
-        machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
-        machine.attachConsole(*serialConsole);
+        bindConsoleStreams(serialConsole, registry, consoles.serial);
+        machine.attachConsole(serialConsole);
     }
     if (consoles.debug.enabled) {
         firmwareDebug.emplace(DebugConsole::Mode::QemuDebugcon);
@@ -247,7 +246,7 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
     ConsoleStreamRegistry registry;
     const ResolvedConsoles consoles = resolveConsoles(consoleConfig, { ConsoleKind::Serial, ConsoleKind::Debug });
 
-    std::optional<Uart16550> serialConsole;
+    Uart16550 serialConsole(machine.legacyInterruptController());
     std::optional<DebugConsole> firmwareDebug;
     std::optional<VirtioConsole> virtioConsole;
     Cmos cmos(config.memorySizeBytes);
@@ -255,11 +254,10 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
+    machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
     if (consoles.serial.enabled) {
-        serialConsole.emplace(machine.legacyInterruptController());
-        bindConsoleStreams(*serialConsole, registry, consoles.serial);
-        machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
-        machine.attachConsole(*serialConsole);
+        bindConsoleStreams(serialConsole, registry, consoles.serial);
+        machine.attachConsole(serialConsole);
     }
     if (consoles.debug.enabled) {
         firmwareDebug.emplace(DebugConsole::Mode::QemuDebugcon);
@@ -295,7 +293,7 @@ int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
     const ResolvedConsoles consoles = resolveConsoles(consoleConfig, { ConsoleKind::Debug });
 
     std::optional<DebugConsole> debugConsole;
-    std::optional<Uart16550> serialConsole;
+    Uart16550 serialConsole(machine.legacyInterruptController());
     std::optional<VirtioConsole> virtioConsole;
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
@@ -306,11 +304,10 @@ int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
         machine.addIoDevice(DebugConsole::Port, DebugConsole::Port, *debugConsole);
         machine.attachConsole(*debugConsole);
     }
+    machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
     if (consoles.serial.enabled) {
-        serialConsole.emplace(machine.legacyInterruptController());
-        bindConsoleStreams(*serialConsole, registry, consoles.serial);
-        machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
-        machine.attachConsole(*serialConsole);
+        bindConsoleStreams(serialConsole, registry, consoles.serial);
+        machine.attachConsole(serialConsole);
     }
     if (consoles.virtio.enabled) {
         machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);

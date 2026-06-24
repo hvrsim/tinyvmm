@@ -211,8 +211,9 @@ namespace {
         return fadt;
     }
 
-    // The DSDT: a PCI host bridge (PNP0A08/PNP0A03) describing the bus, ECAM, and
-    // MMIO/I/O windows, the CMOS RTC (PNP0B00), and the \_S5 soft-off package.
+    // The DSDT: a PCI host bridge (PNP0A08/PNP0A03) describing the bus, ECAM,
+    // and MMIO/I/O windows, the COM1 UART (PNP0501), the CMOS RTC (PNP0B00),
+    // and the \_S5 soft-off package.
     std::vector<std::uint8_t> buildDsdt()
     {
         AmlBuilder dsdt;
@@ -242,6 +243,16 @@ namespace {
         rtcCrs.ioPort(0x70, 0x70, 1, 2);
         rtc.nameResourceTemplate("_CRS", rtcCrs);
         dsdt.device("\\_SB_.RTC0", rtc);
+
+        AmlBuilder com1;
+        com1.nameEisaId("_HID", "PNP0501");
+        com1.nameInteger("_UID", 0);
+        com1.nameInteger("_STA", 0x0f);
+        AmlBuilder com1Crs;
+        com1Crs.ioPort(0x3f8, 0x3ff, 8, 8);
+        com1Crs.irqNoFlags(4);
+        com1.nameResourceTemplate("_CRS", com1Crs);
+        dsdt.device("\\_SB_.COM1", com1);
 
         // Motherboard resources: reserve the ECAM window so the guest accepts it
         // as PCIe extended configuration space. Linux only treats MMCONFIG as

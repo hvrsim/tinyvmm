@@ -1,10 +1,7 @@
 #include "devices/char/Uart16550.h"
 
 #include "core/LegacyInterruptController.h"
-#include "core/Logging.h"
 
-#include <algorithm>
-#include <exception>
 #include <span>
 
 namespace tinyvmm {
@@ -27,7 +24,9 @@ namespace {
     constexpr std::uint8_t FcrFifoEnable = 0x01;
     constexpr std::uint8_t FcrClearReceive = 0x02;
     constexpr std::uint8_t FcrClearTransmit = 0x04;
-    constexpr std::uint8_t FcrWritableMask = 0xc9;
+    constexpr std::uint8_t FcrDmaMode = 0x08;
+    constexpr std::uint8_t FcrTriggerMask = 0xc0;
+    constexpr std::uint8_t FcrPersistentMask = FcrFifoEnable | FcrDmaMode | FcrTriggerMask;
 
     constexpr std::uint8_t McrDataTerminalReady = 0x01;
     constexpr std::uint8_t McrRequestToSend = 0x02;
@@ -54,9 +53,9 @@ namespace {
 
     constexpr std::size_t FifoCapacity = 16;
 
-    [[nodiscard]] std::uint8_t fifoCapacity(bool fifoEnabled)
+    [[nodiscard]] std::uint8_t fifoIdentificationBits(bool fifoEnabled)
     {
-        return fifoEnabled ? FifoCapacity : 1;
+        return fifoEnabled ? IirFifoBits : 0;
     }
 
 } // namespace
@@ -65,17 +64,6 @@ Uart16550::Uart16550(LegacyInterruptController* interruptController)
     : Console(true)
     , m_interruptController(interruptController)
 {
-}
-
-Uart16550::~Uart16550()
-{
-    if (m_irqAsserted && m_interruptController) {
-        try {
-            m_interruptController->setIrqLine(Irq, false);
-        } catch (const std::exception& error) {
-            logWarning("failed to deassert serial IRQ: {}", error.what());
-        }
-    }
 }
 
 std::uint32_t Uart16550::ioRead(std::uint16_t port, std::uint8_t size)
@@ -101,11 +89,16 @@ std::uint8_t Uart16550::readRegister(std::uint16_t offset)
         if (divisorLatchActive())
             return m_divisorLow;
         if (m_receiveFifo.empty()) {
+            clearInterrupt(Interrupt::ReceivedDataAvailable);
             return 0;
         }
+
         const std::uint8_t value = m_receiveFifo.front();
         m_receiveFifo.pop_front();
-        updateInterruptLine();
+        if (m_receiveFifo.empty())
+            clearInterrupt(Interrupt::ReceivedDataAvailable);
+        else
+            latchInterrupt(Interrupt::ReceivedDataAvailable);
         return value;
     }
     case Register::InterruptEnable:
@@ -117,11 +110,11 @@ std::uint8_t Uart16550::readRegister(std::uint16_t offset)
     case Register::ModemControl:
         return m_modemControl;
     case Register::LineStatus:
-        return lineStatus();
+        return readLineStatus();
     case Register::ModemStatus: {
         const std::uint8_t value = modemStatus();
         m_modemStatusDelta = 0;
-        updateInterruptLine();
+        clearInterrupt(Interrupt::ModemStatus);
         return value;
     }
     case Register::Scratch:
@@ -144,21 +137,27 @@ void Uart16550::writeRegister(std::uint16_t offset, std::uint8_t value)
         if (divisorLatchActive())
             m_divisorHigh = value;
         else {
+            const std::uint8_t previousInterruptEnable = m_interruptEnable;
+            if ((previousInterruptEnable & IerReceiverLineStatus) == 0)
+                clearInterrupt(Interrupt::ReceiverLineStatus);
+            if ((previousInterruptEnable & IerReceivedDataAvailable) == 0)
+                clearInterrupt(Interrupt::ReceivedDataAvailable);
+            if ((previousInterruptEnable & IerTransmitterHoldingEmpty) == 0)
+                clearInterrupt(Interrupt::TransmitterHoldingEmpty);
+            if ((previousInterruptEnable & IerModemStatus) == 0)
+                clearInterrupt(Interrupt::ModemStatus);
             m_interruptEnable = value & IerMask;
-            if (m_interruptEnable & IerTransmitterHoldingEmpty)
-                m_thrInterruptPending = true;
+            refreshInterrupts();
         }
-        updateInterruptLine();
         break;
     case Register::InterruptIdentification:
-        m_fifoControl = value & FcrWritableMask;
+        m_fifoControl = value & FcrPersistentMask;
         if (value & FcrClearReceive)
             clearReceiveFifo();
         if (value & FcrClearTransmit)
-            m_thrInterruptPending = true;
+            clearTransmitFifo();
         if (!(value & FcrFifoEnable))
             clearReceiveFifo();
-        updateInterruptLine();
         break;
     case Register::LineControl:
         m_lineControl = value;
@@ -167,7 +166,8 @@ void Uart16550::writeRegister(std::uint16_t offset, std::uint8_t value)
         const std::uint8_t oldStatus = modemStatus();
         m_modemControl = value & McrWritableMask;
         updateModemDelta(oldStatus, modemStatus());
-        updateInterruptLine();
+        if (m_modemStatusDelta & MsrDeltaMask)
+            latchInterrupt(Interrupt::ModemStatus);
         break;
     }
     case Register::Scratch:
@@ -178,13 +178,31 @@ void Uart16550::writeRegister(std::uint16_t offset, std::uint8_t value)
     }
 }
 
-std::uint8_t Uart16550::lineStatus()
+bool Uart16550::interruptEnabled(Interrupt interrupt) const
 {
-    std::uint8_t status = LsrTransmitterHoldingEmpty | LsrTransmitterEmpty | m_lineStatusErrors;
+    switch (interrupt) {
+    case Interrupt::ModemStatus:
+        return (m_interruptEnable & IerModemStatus) != 0;
+    case Interrupt::TransmitterHoldingEmpty:
+        return (m_interruptEnable & IerTransmitterHoldingEmpty) != 0;
+    case Interrupt::ReceivedDataAvailable:
+        return (m_interruptEnable & IerReceivedDataAvailable) != 0;
+    case Interrupt::ReceiverLineStatus:
+        return (m_interruptEnable & IerReceiverLineStatus) != 0;
+    }
+    return false;
+}
+
+std::uint8_t Uart16550::readLineStatus()
+{
+    std::uint8_t status = m_lineStatusErrors;
     if (!m_receiveFifo.empty())
         status |= LsrDataReady;
+    if (m_transmitFifo.empty())
+        status |= LsrTransmitterHoldingEmpty | LsrTransmitterEmpty;
+
     m_lineStatusErrors = 0;
-    updateInterruptLine();
+    clearInterrupt(Interrupt::ReceiverLineStatus);
     return status;
 }
 
@@ -207,46 +225,84 @@ std::uint8_t Uart16550::modemStatus() const
 
 std::uint8_t Uart16550::interruptIdentification()
 {
-    const std::uint8_t fifoBits = fifoEnabled() ? IirFifoBits : 0;
+    const std::uint8_t fifoBits = fifoIdentificationBits(fifoEnabled());
 
-    if ((m_interruptEnable & IerReceiverLineStatus) && m_lineStatusErrors)
+    if (interruptEnabled(Interrupt::ReceiverLineStatus) && m_receiverLineStatusInterrupt)
         return fifoBits | IirReceiverLineStatus;
-    if ((m_interruptEnable & IerReceivedDataAvailable) && !m_receiveFifo.empty())
+    if (interruptEnabled(Interrupt::ReceivedDataAvailable) && m_receivedDataAvailableInterrupt)
         return fifoBits | IirReceivedDataAvailable;
-    if ((m_interruptEnable & IerTransmitterHoldingEmpty) && m_thrInterruptPending) {
-        m_thrInterruptPending = false;
-        updateInterruptLine();
+    if (interruptEnabled(Interrupt::TransmitterHoldingEmpty) && m_transmitterHoldingEmptyInterrupt) {
+        clearInterrupt(Interrupt::TransmitterHoldingEmpty);
         return fifoBits | IirTransmitterHoldingEmpty;
     }
-    if ((m_interruptEnable & IerModemStatus) && (m_modemStatusDelta & MsrDeltaMask))
+    if (interruptEnabled(Interrupt::ModemStatus) && m_modemStatusInterrupt)
         return fifoBits | IirModemStatus;
 
     return fifoBits | IirNoInterrupt;
 }
 
-bool Uart16550::hasPendingInterrupt() const
+void Uart16550::refreshInterrupts()
 {
-    if ((m_interruptEnable & IerReceiverLineStatus) && m_lineStatusErrors)
-        return true;
-    if ((m_interruptEnable & IerReceivedDataAvailable) && !m_receiveFifo.empty())
-        return true;
-    if ((m_interruptEnable & IerTransmitterHoldingEmpty) && m_thrInterruptPending)
-        return true;
-    if ((m_interruptEnable & IerModemStatus) && (m_modemStatusDelta & MsrDeltaMask))
-        return true;
-    return false;
+    if (m_lineStatusErrors)
+        latchInterrupt(Interrupt::ReceiverLineStatus);
+    if (!m_receiveFifo.empty())
+        latchInterrupt(Interrupt::ReceivedDataAvailable);
+    if (m_modemStatusDelta & MsrDeltaMask)
+        latchInterrupt(Interrupt::ModemStatus);
+    latchInterrupt(Interrupt::TransmitterHoldingEmpty);
 }
 
-void Uart16550::updateInterruptLine()
+void Uart16550::latchInterrupt(Interrupt interrupt)
+{
+    bool* pending = nullptr;
+    switch (interrupt) {
+    case Interrupt::ModemStatus:
+        pending = &m_modemStatusInterrupt;
+        break;
+    case Interrupt::TransmitterHoldingEmpty:
+        pending = &m_transmitterHoldingEmptyInterrupt;
+        break;
+    case Interrupt::ReceivedDataAvailable:
+        pending = &m_receivedDataAvailableInterrupt;
+        break;
+    case Interrupt::ReceiverLineStatus:
+        pending = &m_receiverLineStatusInterrupt;
+        break;
+    }
+
+    if (*pending)
+        return;
+
+    *pending = true;
+    if (interruptEnabled(interrupt))
+        triggerInterrupt();
+}
+
+void Uart16550::clearInterrupt(Interrupt interrupt)
+{
+    switch (interrupt) {
+    case Interrupt::ModemStatus:
+        m_modemStatusInterrupt = false;
+        break;
+    case Interrupt::TransmitterHoldingEmpty:
+        m_transmitterHoldingEmptyInterrupt = false;
+        break;
+    case Interrupt::ReceivedDataAvailable:
+        m_receivedDataAvailableInterrupt = false;
+        break;
+    case Interrupt::ReceiverLineStatus:
+        m_receiverLineStatusInterrupt = false;
+        break;
+    }
+}
+
+void Uart16550::triggerInterrupt()
 {
     if (!m_interruptController)
         return;
 
-    const bool asserted = hasPendingInterrupt();
-    if (asserted == m_irqAsserted)
-        return;
-    m_interruptController->setIrqLine(Irq, asserted);
-    m_irqAsserted = asserted;
+    m_interruptController->setIrqLine(Irq, true);
+    m_interruptController->setIrqLine(Irq, false);
 }
 
 void Uart16550::updateModemDelta(std::uint8_t oldStatus, std::uint8_t newStatus)
@@ -262,33 +318,48 @@ void Uart16550::updateModemDelta(std::uint8_t oldStatus, std::uint8_t newStatus)
         m_modemStatusDelta |= MsrDeltaCarrierDetect;
 }
 
+std::size_t Uart16550::receiveCapacity() const
+{
+    return fifoEnabled() ? FifoCapacity : 1;
+}
+
 void Uart16550::enqueueReceivedByte(std::uint8_t value)
 {
-    if (m_receiveFifo.size() >= fifoCapacity(fifoEnabled())) {
+    if (m_receiveFifo.size() >= receiveCapacity()) {
         m_lineStatusErrors |= LsrOverrunError;
-        updateInterruptLine();
+        latchInterrupt(Interrupt::ReceiverLineStatus);
         return;
     }
+
     m_receiveFifo.push_back(value);
-    updateInterruptLine();
+    latchInterrupt(Interrupt::ReceivedDataAvailable);
 }
 
 void Uart16550::clearReceiveFifo()
 {
     m_receiveFifo.clear();
     m_lineStatusErrors = 0;
-    updateInterruptLine();
+    clearInterrupt(Interrupt::ReceiverLineStatus);
+    clearInterrupt(Interrupt::ReceivedDataAvailable);
+}
+
+void Uart16550::clearTransmitFifo()
+{
+    m_transmitFifo.clear();
+    latchInterrupt(Interrupt::TransmitterHoldingEmpty);
 }
 
 void Uart16550::transmit(std::uint8_t value)
 {
-    m_thrInterruptPending = true;
     if (loopbackEnabled()) {
         enqueueReceivedByte(value);
         return;
     }
+
+    m_transmitFifo.push_back(value);
     writeByte(value);
-    updateInterruptLine();
+    m_transmitFifo.pop_front();
+    latchInterrupt(Interrupt::TransmitterHoldingEmpty);
 }
 
 // Host input from the core console loop. Runs on the ConsoleHost thread, so the
