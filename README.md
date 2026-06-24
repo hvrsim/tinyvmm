@@ -6,19 +6,40 @@ the host's native virtualization stack — **KVM** on Linux and **WHPX** on Wind
 
 ## Status
 
-Early scaffolding. The core machine model, an I/O device bus, a debug console,
-and a working **KVM** backend are in place. Without a guest image, tinyvmm runs a
-tiny built-in real-mode payload that prints `tinyvmm` through the 0xE9 debug
-console and halts — exercising the whole memory -> vCPU -> I/O-exit -> device ->
-halt pipeline.
+tinyvmm boots modern firmware and UEFI applications over a serial console using a
+deliberately minimal, chipset-free substrate:
+
+- **PVH direct boot** (Xen `hvm_start_info`) — no `fw_cfg`, no legacy BIOS. The
+  VMM loads a PVH ELF, builds an e820 map, and enters 32-bit protected mode.
+- **virtio-blk** over modern virtio-pci, **PCIe**-style config via the I/O ports,
+  a **16550 serial** console, an in-kernel KVM interrupt controller, and a
+  debug-exit device.
+
+End to end, it runs cloud-hypervisor's **rust-hypervisor-firmware**, which
+enumerates the virtio-blk disk, parses the **GPT**, mounts the **FAT** EFI System
+Partition, loads `\EFI\BOOT\BOOTX64.EFI`, and executes it — printing over serial:
+
+```
+[INFO] Booting with PVH Boot Protocol
+[INFO] Virtio block device configured. Capacity: 102400 sectors
+[INFO] Found EFI partition
+[INFO] Found bootloader: \EFI\BOOT\BOOTX64.EFI
+EFI OK
+```
+
+A built-in real-mode demo (`./tinyvmm`) and a PVH serial stub remain as the
+smallest smoke tests. The **WHPX** (Windows) backend is scaffolded.
 
 ## Layout
 
 - `core/` — hypervisor model and interfaces (`Machine`, `Hypervisor`, `Vcpu`,
-  `IoBus`, `GuestMemory`, `IoDevice`).
-- `devices/` — device emulation (e.g. `tty/DebugConsole`).
+  `GuestMemory`, `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`, `PciDevice`, the PVH
+  boot protocol and ELF loader).
+- `devices/` — device emulation: `serial/Uart16550`, `pci/PciHostBridge`,
+  `virtio/VirtioBlk`, `rtc/Cmos`, `tty/DebugConsole`, `debug/DebugExit`.
 - `platform/` — OS-specific backends (`kvm/`, `whpx/`, `null/`) selected at
   configure time, plus the backend factory.
+- `scripts/` — helpers to generate bootable test artifacts.
 
 ## Building
 
@@ -34,6 +55,27 @@ backend needs access to `/dev/kvm` (membership of the `kvm` group).
 
 > On WSL, configure the build in a native (ext4) directory rather than under
 > `/mnt/...`, which can reject CMake's setup with `Operation not permitted`.
+
+## Booting firmware / a UEFI app over serial
+
+```sh
+# Build a GPT disk whose EFI System Partition holds a tiny BOOTX64.EFI.
+# Requires: dosfstools, mtools, gdisk, python3.
+scripts/make-boot-disk.sh boot.img
+
+# Fetch a PVH firmware that loads UEFI apps (cloud-hypervisor rust-hypervisor-firmware).
+curl -L -o hypervisor-fw \
+  https://github.com/cloud-hypervisor/rust-hypervisor-firmware/releases/download/0.5.0/hypervisor-fw
+
+./build/tinyvmm --kernel hypervisor-fw --disk boot.img   # prints "EFI OK" over serial
+```
+
+Or PVH-boot a tiny serial stub directly, with no firmware or disk:
+
+```sh
+scripts/make-pvh-stub.py pvh-stub.elf
+./build/tinyvmm --kernel pvh-stub.elf                    # prints "PVH OK"
+```
 
 ## Contributing
 
