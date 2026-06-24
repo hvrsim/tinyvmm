@@ -22,6 +22,7 @@ namespace {
     // Low-memory layout for the PVH boot-info structures the VMM hands the guest.
     // These sit well below the typical >=1MiB load address of PVH payloads.
     constexpr std::uint64_t PvhStartInfoAddress = 0x6000;
+    constexpr std::uint64_t PvhModlistAddress = 0x6800;
     constexpr std::uint64_t PvhMemmapAddress = 0x7000;
     constexpr std::uint64_t PvhCmdlineAddress = 0x8000;
     constexpr std::size_t PvhCmdlineMaxLength = 0x800;
@@ -174,7 +175,7 @@ Machine::Machine(const MachineConfig& config)
     }
 
     if (!config.kernelPath.empty())
-        loadPvhKernel(config.kernelPath, config.commandLine);
+        loadPvhKernel(config.kernelPath, config.initrdPath, config.commandLine);
 }
 
 // Maps guest RAM as a single writable region starting at guest physical 0.
@@ -209,9 +210,9 @@ void Machine::mapFirmware()
 
 // Direct-boots a PVH ELF (kernel or firmware such as CloudHv OVMF). The image is
 // loaded at its physical addresses and the VMM hands it an hvm_start_info struct
-// (with an e820 memory map) via %ebx, per the PVH boot protocol. This replaces
-// QEMU's fw_cfg entirely.
-void Machine::loadPvhKernel(const std::string& path, const std::string& commandLine)
+// (with an e820 memory map and any initramfs module) via %ebx, per the PVH boot
+// protocol. This replaces QEMU's fw_cfg entirely.
+void Machine::loadPvhKernel(const std::string& path, const std::string& initrdPath, const std::string& commandLine)
 {
     m_kernel.emplace(path);
     PvhImage image({ m_kernel->hostData(), m_kernel->size() });
@@ -245,9 +246,36 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& commandL
         cmdlineAddress = PvhCmdlineAddress;
     }
 
+    // Load an optional initramfs as a PVH boot module. Following QEMU's
+    // x86_load_linux (hw/i386/x86-common.c), the image is placed as high as
+    // possible in RAM below 4GiB and page-aligned, clear of the loaded kernel.
+    std::uint32_t moduleCount = 0;
+    std::uint64_t modlistAddress = 0;
+    if (!initrdPath.empty()) {
+        m_initrd.emplace(initrdPath);
+        const std::uint64_t initrdSize = m_initrd->size();
+        if (initrdSize == 0 || initrdSize > ramTop)
+            throw std::runtime_error("initrd does not fit in guest RAM: " + initrdPath);
+
+        const std::uint64_t initrdAddress = (ramTop - initrdSize) & ~std::uint64_t { 0xfff };
+        if (initrdAddress < image.highestLoadAddress())
+            throw std::runtime_error("initrd overlaps the kernel image: " + initrdPath);
+
+        std::memcpy(ram + initrdAddress, m_initrd->hostData(), initrdSize);
+
+        HvmModlistEntry module {};
+        module.paddr = initrdAddress;
+        module.size = initrdSize;
+        std::memcpy(ram + PvhModlistAddress, &module, sizeof(module));
+        moduleCount = 1;
+        modlistAddress = PvhModlistAddress;
+    }
+
     HvmStartInfo startInfo {};
     startInfo.magic = HvmStartMagic;
     startInfo.version = HvmStartInfoVersion;
+    startInfo.nrModules = moduleCount;
+    startInfo.modlistPaddr = modlistAddress;
     startInfo.cmdlinePaddr = cmdlineAddress;
     startInfo.rsdpPaddr = AcpiRsdpAddress;
     startInfo.memmapPaddr = PvhMemmapAddress;

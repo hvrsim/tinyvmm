@@ -85,6 +85,22 @@ scripts/make-pvh-stub.py pvh-stub.elf
 ./build/tinyvmm --kernel pvh-stub.elf                    # prints "PVH OK"
 ```
 
+## Direct-booting a Linux kernel with an initramfs
+
+A PVH-capable Linux kernel (an uncompressed `vmlinux` ELF carrying the Xen
+`PHYS32_ENTRY` note, as built with `CONFIG_PVH=y`) can be booted directly, with
+an optional initramfs handed to it as a PVH boot module via `--initrd`:
+
+```sh
+./build/tinyvmm --kernel vmlinux --initrd initramfs.img --disk rootfs.img \
+  --console serial --memory 1024 \
+  --cmdline "console=ttyS0,115200n8 root=/dev/vda2 rootfstype=ext4"
+```
+
+The initramfs is placed high in guest RAM (below 4 GiB, page-aligned, clear of
+the kernel), following QEMU's `x86_load_linux` placement. The kernel finds it
+through the `hvm_start_info` module list.
+
 ## Contributing
 
 See [AGENTS.md](AGENTS.md) for the architecture rules, WebKit/ISO C++ coding

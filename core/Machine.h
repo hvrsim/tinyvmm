@@ -24,6 +24,7 @@ struct MachineConfig {
     std::size_t memorySizeBytes { 64ull * 1024 * 1024 };
     std::string firmwarePath {}; // Empty means no firmware (run a loaded image).
     std::string kernelPath {}; // PVH ELF kernel/firmware to direct-boot.
+    std::string initrdPath {}; // Optional initramfs for a PVH kernel boot.
     std::string commandLine {}; // Kernel command line (PVH boot).
     bool enableInterruptController { false };
     CpuBootMode bootMode { CpuBootMode::FlatRealMode };
@@ -46,13 +47,14 @@ public:
 private:
     void mapGuestRam();
     void mapFirmware();
-    void loadPvhKernel(const std::string& path, const std::string& commandLine);
+    void loadPvhKernel(const std::string& path, const std::string& initrdPath, const std::string& commandLine);
 
     GuestMemory m_memory;
     IoBus m_ioBus;
     MmioBus m_mmioBus;
     std::optional<MappedFile> m_firmware;
     std::optional<MappedFile> m_kernel;
+    std::optional<MappedFile> m_initrd;
     std::unique_ptr<Hypervisor> m_hypervisor;
     VcpuConfig m_vcpuConfig;
 };

@@ -74,8 +74,9 @@ struct ConsoleSet {
 
 void printUsage(std::string_view program)
 {
-    logInfo("usage: {} [--kernel <pvh-elf>] [--firmware <path>] [--memory <MiB>] [--cmdline <args>] [--console <kind>[,file=<path>]] [--help]", program);
+    logInfo("usage: {} [--kernel <pvh-elf>] [--initrd <path>] [--disk <image>] [--firmware <path>] [--memory <MiB>] [--cmdline <args>] [--console <kind>[,file=<path>]] [--help]", program);
     logInfo("  --kernel <pvh-elf>        PVH direct-boot a kernel/firmware (e.g. CloudHv OVMF)");
+    logInfo("  --initrd <path>           initramfs to hand the PVH kernel as a boot module");
     logInfo("  --disk <image>            attach a raw disk image as a virtio-blk device");
     logInfo("  --console <kind>[,file=path]  enable debug, serial, or virtio console output");
     logInfo("  --firmware/--bios <path>  boot a legacy firmware image from the reset vector");
@@ -317,6 +318,8 @@ int main(int argc, char** argv)
                 memorySpecified = true;
             } else if (argument == "--kernel" && i + 1 < arguments.size()) {
                 config.kernelPath = arguments[++i];
+            } else if (argument == "--initrd" && i + 1 < arguments.size()) {
+                config.initrdPath = arguments[++i];
             } else if (argument == "--disk" && i + 1 < arguments.size()) {
                 diskPath = arguments[++i];
             } else if (argument == "--console") {

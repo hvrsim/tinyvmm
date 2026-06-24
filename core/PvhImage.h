@@ -27,6 +27,11 @@ public:
     // Throws std::exception if a segment falls outside guest RAM.
     void loadInto(GuestMemory& memory) const;
 
+    // The highest guest physical address touched by any PT_LOAD segment
+    // (max paddr + memsz), i.e. one past the end of the loaded kernel. Returns 0
+    // for an image with no loadable segments.
+    [[nodiscard]] std::uint64_t highestLoadAddress() const;
+
 private:
     void parse();
 

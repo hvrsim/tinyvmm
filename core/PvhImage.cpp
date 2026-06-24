@@ -3,6 +3,7 @@
 #include "core/BootProtocol.h"
 #include "core/GuestMemory.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -153,6 +154,25 @@ void PvhImage::loadInto(GuestMemory& memory) const
         if (phdr.memsz > phdr.filesz)
             std::memset(ram + phdr.paddr + phdr.filesz, 0, phdr.memsz - phdr.filesz);
     }
+}
+
+std::uint64_t PvhImage::highestLoadAddress() const
+{
+    Elf64Header header {};
+    if (!readAt(m_elf, 0, header))
+        return 0;
+
+    std::uint64_t end = 0;
+    for (std::uint16_t i = 0; i < header.phnum; ++i) {
+        const std::size_t offset = header.phoff + static_cast<std::size_t>(i) * header.phentsize;
+        Elf64ProgramHeader phdr {};
+        if (!readAt(m_elf, offset, phdr))
+            break;
+        if (phdr.type != ProgramTypeLoad || phdr.memsz == 0)
+            continue;
+        end = std::max(end, phdr.paddr + phdr.memsz);
+    }
+    return end;
 }
 
 } // namespace tinyvmm
