@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <cstdio>
 #include <memory>
 #include <span>
 #include <string>
@@ -20,13 +19,18 @@ public:
     ConsoleOutputTarget& operator=(const ConsoleOutputTarget&) = delete;
 
     void write(std::span<const std::uint8_t> bytes);
+    [[nodiscard]] std::size_t read(std::span<std::uint8_t> bytes);
+    [[nodiscard]] bool readable() const { return m_inputFd >= 0; }
     [[nodiscard]] const std::string& key() const { return m_key; }
 
 private:
-    ConsoleOutputTarget(std::FILE* file, bool owned, bool lineBuffered, std::string key);
+    ConsoleOutputTarget(int outputFd, bool ownsOutput, int inputFd, bool ownsInput, bool lineBuffered, std::string key);
 
-    std::FILE* m_file { nullptr };
-    bool m_owned { false };
+    int m_outputFd { -1 };
+    int m_inputFd { -1 };
+    bool m_ownsOutput { false };
+    bool m_ownsInput { false };
+    bool m_inputClosed { false };
     bool m_lineBuffered { false };
     std::string m_key;
 };
@@ -49,9 +53,11 @@ public:
     void addTarget(std::shared_ptr<ConsoleOutputTarget> target);
 
     [[nodiscard]] bool empty() const { return m_targets.empty(); }
+    [[nodiscard]] bool readable() const;
 
     void writeByte(std::uint8_t byte);
     void write(std::span<const std::uint8_t> bytes);
+    [[nodiscard]] std::size_t read(std::span<std::uint8_t> bytes);
 
 private:
     std::vector<std::shared_ptr<ConsoleOutputTarget>> m_targets;

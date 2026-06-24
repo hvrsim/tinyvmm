@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Hypervisor.h"
+#include "core/LegacyInterruptController.h"
 #include "core/MsiController.h"
 
 #include <cstddef>
@@ -11,7 +12,7 @@
 namespace tinyvmm {
 
 // Linux hardware-acceleration backend built on the KVM API (/dev/kvm).
-class KvmHypervisor final : public Hypervisor, public MsiController {
+class KvmHypervisor final : public Hypervisor, public MsiController, public LegacyInterruptController {
 public:
     [[nodiscard]] static std::unique_ptr<Hypervisor> create();
     ~KvmHypervisor() override;
@@ -21,11 +22,13 @@ public:
 
     [[nodiscard]] std::string_view name() const override { return "KVM"; }
     [[nodiscard]] MsiController* msiController() override { return this; }
+    [[nodiscard]] LegacyInterruptController* legacyInterruptController() override { return this; }
     void createInterruptController() override;
     void mapMemory(const MemoryRegion& region) override;
     [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config) override;
 
     void signalMsi(std::uint64_t address, std::uint32_t data) override;
+    void setIrqLine(std::uint8_t irq, bool asserted) override;
 
 private:
     KvmHypervisor(int kvmFd, int vmFd, std::size_t vcpuMmapSize);

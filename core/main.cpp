@@ -193,7 +193,7 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
     if (consoles.serialEnabled) {
-        serialConsole.emplace(consoles.serial);
+        serialConsole.emplace(consoles.serial, machine.legacyInterruptController());
         machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
     }
     if (consoles.debugEnabled) {
@@ -244,7 +244,7 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
     if (consoles.serialEnabled) {
-        serialConsole.emplace(consoles.serial);
+        serialConsole.emplace(consoles.serial, machine.legacyInterruptController());
         machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
     }
     if (consoles.debugEnabled) {
@@ -287,7 +287,7 @@ int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
         machine.addIoDevice(DebugConsole::Port, DebugConsole::Port, *debugConsole);
     }
     if (consoles.serialEnabled) {
-        serialConsole.emplace(consoles.serial);
+        serialConsole.emplace(consoles.serial, machine.legacyInterruptController());
         machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
     }
     if (consoles.virtioEnabled) {

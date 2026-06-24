@@ -18,6 +18,7 @@
 namespace tinyvmm {
 
 class IoDevice;
+class LegacyInterruptController;
 class MmioDevice;
 
 struct MachineConfig {
@@ -44,6 +45,7 @@ public:
     [[nodiscard]] std::string_view hypervisorName() const { return m_hypervisor->name(); }
     [[nodiscard]] std::span<std::uint8_t> guestRam() const { return m_memory.bytes(); }
     [[nodiscard]] MsiController* msiController() const { return m_hypervisor->msiController(); }
+    [[nodiscard]] LegacyInterruptController* legacyInterruptController() const { return m_hypervisor->legacyInterruptController(); }
 
 private:
     void mapGuestRam();

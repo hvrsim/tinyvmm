@@ -122,6 +122,17 @@ void KvmHypervisor::signalMsi(std::uint64_t address, std::uint32_t data)
         throwErrno("KVM_SIGNAL_MSI");
 }
 
+void KvmHypervisor::setIrqLine(std::uint8_t irq, bool asserted)
+{
+    kvm_irq_level level {
+        .irq = irq,
+        .level = asserted ? 1u : 0u,
+    };
+
+    if (::ioctl(m_vmFd, KVM_IRQ_LINE, &level) < 0)
+        throwErrno("KVM_IRQ_LINE");
+}
+
 // Copies the host-supported CPUID leaves into the vCPU. Without this the guest
 // sees no advertised features (notably long-mode support), so attempting to
 // enter long mode by setting EFER.LME faults with #GP.

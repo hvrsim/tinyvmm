@@ -47,6 +47,7 @@ protected:
 
     [[nodiscard]] std::uint64_t driverFeatures() const { return m_driverFeatures; }
     [[nodiscard]] VirtQueue& queue(std::uint16_t index) { return m_queues[index]; }
+    void raiseQueueInterrupt(std::uint16_t queueIndex);
 
     [[nodiscard]] virtual std::uint64_t deviceConfigRead(std::uint64_t offset, std::uint8_t size) const = 0;
     virtual void deviceConfigWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value);
@@ -73,7 +74,6 @@ private:
     [[nodiscard]] std::uint64_t pbaRead(std::uint64_t offset, std::uint8_t size) const;
     [[nodiscard]] std::uint32_t msixEntryDword(std::uint16_t vector, std::uint8_t dword) const;
     [[nodiscard]] bool msixVectorMasked(std::uint16_t vector) const;
-    void raiseQueueInterrupt(std::uint16_t queueIndex);
     void deliverInterrupt(std::uint16_t vector);
     void deliverPending(std::uint16_t vector);
 

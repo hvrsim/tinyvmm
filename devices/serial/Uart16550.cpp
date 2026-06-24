@@ -1,6 +1,11 @@
 #include "devices/serial/Uart16550.h"
 
+#include "core/LegacyInterruptController.h"
+#include "core/Logging.h"
+
 #include <algorithm>
+#include <chrono>
+#include <exception>
 
 namespace tinyvmm {
 
@@ -48,6 +53,8 @@ namespace {
     constexpr std::uint8_t MsrDeltaMask = 0x0f;
 
     constexpr std::size_t FifoCapacity = 16;
+    constexpr std::size_t InputBufferSize = 64;
+    constexpr std::chrono::milliseconds InputPollInterval { 10 };
 
     [[nodiscard]] std::uint8_t fifoCapacity(bool fifoEnabled)
     {
@@ -56,13 +63,31 @@ namespace {
 
 } // namespace
 
-Uart16550::Uart16550(ConsoleOutput& output)
+Uart16550::Uart16550(ConsoleOutput& output, LegacyInterruptController* interruptController)
     : m_output(output)
+    , m_interruptController(interruptController)
 {
+    if (m_output.readable())
+        m_inputThread = std::thread(&Uart16550::inputLoop, this);
+}
+
+Uart16550::~Uart16550()
+{
+    m_stopInput = true;
+    if (m_inputThread.joinable())
+        m_inputThread.join();
+    if (m_irqAsserted && m_interruptController) {
+        try {
+            m_interruptController->setIrqLine(Irq, false);
+        } catch (const std::exception& error) {
+            logWarning("failed to deassert serial IRQ: {}", error.what());
+        }
+    }
 }
 
 std::uint32_t Uart16550::ioRead(std::uint16_t port, std::uint8_t size)
 {
+    std::lock_guard lock(m_mutex);
     std::uint32_t value = 0;
     for (std::uint8_t i = 0; i < size; ++i)
         value |= static_cast<std::uint32_t>(readRegister(static_cast<std::uint16_t>(port - Com1Base + i))) << (i * 8);
@@ -71,6 +96,7 @@ std::uint32_t Uart16550::ioRead(std::uint16_t port, std::uint8_t size)
 
 void Uart16550::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value)
 {
+    std::lock_guard lock(m_mutex);
     for (std::uint8_t i = 0; i < size; ++i)
         writeRegister(static_cast<std::uint16_t>(port - Com1Base + i), static_cast<std::uint8_t>(value >> (i * 8)));
 }
@@ -85,6 +111,7 @@ std::uint8_t Uart16550::readRegister(std::uint16_t offset)
             return 0;
         const std::uint8_t value = m_receiveFifo.front();
         m_receiveFifo.pop_front();
+        updateInterruptLine();
         return value;
     }
     case Register::InterruptEnable:
@@ -100,6 +127,7 @@ std::uint8_t Uart16550::readRegister(std::uint16_t offset)
     case Register::ModemStatus: {
         const std::uint8_t value = modemStatus();
         m_modemStatusDelta = 0;
+        updateInterruptLine();
         return value;
     }
     case Register::Scratch:
@@ -121,8 +149,12 @@ void Uart16550::writeRegister(std::uint16_t offset, std::uint8_t value)
     case Register::InterruptEnable:
         if (divisorLatchActive())
             m_divisorHigh = value;
-        else
+        else {
             m_interruptEnable = value & IerMask;
+            if (m_interruptEnable & IerTransmitterHoldingEmpty)
+                m_thrInterruptPending = true;
+        }
+        updateInterruptLine();
         break;
     case Register::InterruptIdentification:
         m_fifoControl = value & FcrWritableMask;
@@ -132,6 +164,7 @@ void Uart16550::writeRegister(std::uint16_t offset, std::uint8_t value)
             m_thrInterruptPending = true;
         if (!(value & FcrFifoEnable))
             clearReceiveFifo();
+        updateInterruptLine();
         break;
     case Register::LineControl:
         m_lineControl = value;
@@ -140,6 +173,7 @@ void Uart16550::writeRegister(std::uint16_t offset, std::uint8_t value)
         const std::uint8_t oldStatus = modemStatus();
         m_modemControl = value & McrWritableMask;
         updateModemDelta(oldStatus, modemStatus());
+        updateInterruptLine();
         break;
     }
     case Register::Scratch:
@@ -156,6 +190,7 @@ std::uint8_t Uart16550::lineStatus()
     if (!m_receiveFifo.empty())
         status |= LsrDataReady;
     m_lineStatusErrors = 0;
+    updateInterruptLine();
     return status;
 }
 
@@ -186,12 +221,38 @@ std::uint8_t Uart16550::interruptIdentification()
         return fifoBits | IirReceivedDataAvailable;
     if ((m_interruptEnable & IerTransmitterHoldingEmpty) && m_thrInterruptPending) {
         m_thrInterruptPending = false;
+        updateInterruptLine();
         return fifoBits | IirTransmitterHoldingEmpty;
     }
     if ((m_interruptEnable & IerModemStatus) && (m_modemStatusDelta & MsrDeltaMask))
         return fifoBits | IirModemStatus;
 
     return fifoBits | IirNoInterrupt;
+}
+
+bool Uart16550::hasPendingInterrupt() const
+{
+    if ((m_interruptEnable & IerReceiverLineStatus) && m_lineStatusErrors)
+        return true;
+    if ((m_interruptEnable & IerReceivedDataAvailable) && !m_receiveFifo.empty())
+        return true;
+    if ((m_interruptEnable & IerTransmitterHoldingEmpty) && m_thrInterruptPending)
+        return true;
+    if ((m_interruptEnable & IerModemStatus) && (m_modemStatusDelta & MsrDeltaMask))
+        return true;
+    return false;
+}
+
+void Uart16550::updateInterruptLine()
+{
+    if (!m_interruptController)
+        return;
+
+    const bool asserted = hasPendingInterrupt();
+    if (asserted == m_irqAsserted)
+        return;
+    m_interruptController->setIrqLine(Irq, asserted);
+    m_irqAsserted = asserted;
 }
 
 void Uart16550::updateModemDelta(std::uint8_t oldStatus, std::uint8_t newStatus)
@@ -211,15 +272,18 @@ void Uart16550::enqueueReceivedByte(std::uint8_t value)
 {
     if (m_receiveFifo.size() >= fifoCapacity(fifoEnabled())) {
         m_lineStatusErrors |= LsrOverrunError;
+        updateInterruptLine();
         return;
     }
     m_receiveFifo.push_back(value);
+    updateInterruptLine();
 }
 
 void Uart16550::clearReceiveFifo()
 {
     m_receiveFifo.clear();
     m_lineStatusErrors = 0;
+    updateInterruptLine();
 }
 
 void Uart16550::transmit(std::uint8_t value)
@@ -230,6 +294,30 @@ void Uart16550::transmit(std::uint8_t value)
         return;
     }
     m_output.writeByte(value);
+    updateInterruptLine();
+}
+
+void Uart16550::inputLoop()
+{
+    std::array<std::uint8_t, InputBufferSize> buffer {};
+    while (!m_stopInput) {
+        std::size_t bytesRead = 0;
+        try {
+            bytesRead = m_output.read(buffer);
+        } catch (const std::exception& error) {
+            logWarning("serial console input disabled: {}", error.what());
+            return;
+        }
+
+        if (bytesRead == 0) {
+            std::this_thread::sleep_for(InputPollInterval);
+            continue;
+        }
+
+        std::lock_guard lock(m_mutex);
+        for (std::uint8_t byte : std::span(buffer).first(bytesRead))
+            enqueueReceivedByte(byte);
+    }
 }
 
 } // namespace tinyvmm

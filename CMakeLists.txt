@@ -14,10 +14,12 @@ if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 add_executable(tinyvmm)
+find_package(Threads REQUIRED)
 
 # Includes are written relative to the repository root, e.g. "core/Machine.h".
 target_include_directories(tinyvmm PRIVATE ${PROJECT_SOURCE_DIR})
 target_compile_features(tinyvmm PRIVATE cxx_std_20)
+target_link_libraries(tinyvmm PRIVATE Threads::Threads)
 
 if (MSVC)
     target_compile_options(tinyvmm PRIVATE /W4 /permissive-)

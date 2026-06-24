@@ -9,6 +9,7 @@ namespace tinyvmm {
 
 struct MemoryRegion;
 class IoBus;
+class LegacyInterruptController;
 class MmioBus;
 class MsiController;
 
@@ -24,6 +25,10 @@ public:
     // The MSI controller used to deliver message-signalled interrupts, or nullptr
     // if the backend cannot inject interrupts. Valid for the backend's lifetime.
     [[nodiscard]] virtual MsiController* msiController() { return nullptr; }
+
+    // The legacy interrupt controller used by ISA devices, or nullptr if the
+    // backend cannot inject line-based interrupts.
+    [[nodiscard]] virtual LegacyInterruptController* legacyInterruptController() { return nullptr; }
 
     // Optional: bring up an interrupt controller / system timer (e.g. an
     // in-kernel PIC/IOAPIC/LAPIC and PIT). Must be called before createVcpu().

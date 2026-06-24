@@ -3,21 +3,28 @@
 #include "core/IoDevice.h"
 #include "devices/console/ConsoleOutput.h"
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <deque>
+#include <mutex>
+#include <thread>
 
 namespace tinyvmm {
 
+class LegacyInterruptController;
+
 // NS16550A-compatible UART (COM1 @ 0x3F8). The model implements the programmer
-// visible register set, divisor latch, FIFOs, loopback mode, and interrupt
-// identification state. It is output-focused, so non-loopback receive data is
-// empty unless a future host input path injects bytes.
+// visible register set, divisor latch, FIFOs, loopback mode, host-backed
+// receive data, and interrupt identification state.
 class Uart16550 final : public IoDevice {
 public:
     static constexpr std::uint16_t Com1Base = 0x3f8;
     static constexpr std::uint16_t PortCount = 8;
+    static constexpr std::uint8_t Irq = 4;
 
-    explicit Uart16550(ConsoleOutput& output);
+    explicit Uart16550(ConsoleOutput& output, LegacyInterruptController* interruptController = nullptr);
+    ~Uart16550() override;
 
     [[nodiscard]] std::uint32_t ioRead(std::uint16_t port, std::uint8_t size) override;
     void ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value) override;
@@ -43,13 +50,20 @@ private:
     [[nodiscard]] std::uint8_t lineStatus();
     [[nodiscard]] std::uint8_t modemStatus() const;
     [[nodiscard]] std::uint8_t interruptIdentification();
+    [[nodiscard]] bool hasPendingInterrupt() const;
+    void updateInterruptLine();
     void updateModemDelta(std::uint8_t oldStatus, std::uint8_t newStatus);
     void enqueueReceivedByte(std::uint8_t value);
     void clearReceiveFifo();
     void transmit(std::uint8_t value);
+    void inputLoop();
 
     ConsoleOutput& m_output;
+    LegacyInterruptController* m_interruptController { nullptr };
     std::deque<std::uint8_t> m_receiveFifo;
+    std::mutex m_mutex;
+    std::thread m_inputThread;
+    std::atomic_bool m_stopInput { false };
     std::uint8_t m_interruptEnable { 0 };
     std::uint8_t m_fifoControl { 0 };
     std::uint8_t m_lineControl { 0x03 }; // 8 data bits, no parity, 1 stop bit.
@@ -60,6 +74,7 @@ private:
     std::uint8_t m_divisorLow { 1 };
     std::uint8_t m_divisorHigh { 0 };
     bool m_thrInterruptPending { true };
+    bool m_irqAsserted { false };
 };
 
 } // namespace tinyvmm
