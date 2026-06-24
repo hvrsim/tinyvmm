@@ -48,10 +48,27 @@ namespace {
     }
 } // namespace
 
+PciHostBridge::RootBridge::RootBridge()
+    : m_config(0x8086, 0x1237) // Intel 440FX-compatible host bridge.
+{
+    m_config.setClass(0x06, 0x00, 0x00); // Base class 0x06 (bridge), host bridge.
+}
+
+std::uint32_t PciHostBridge::RootBridge::configRead(std::uint16_t offset, std::uint8_t size)
+{
+    return m_config.read(offset, size);
+}
+
+void PciHostBridge::RootBridge::configWrite(std::uint16_t offset, std::uint8_t size, std::uint32_t value)
+{
+    m_config.write(offset, size, value);
+}
+
 PciHostBridge::PciHostBridge()
     : m_functions(TotalFunctions)
     , m_barPageMap(BarPageCount)
 {
+    addDevice(0, 0, 0, m_rootBridge);
 }
 
 void PciHostBridge::addDevice(std::uint8_t bus, std::uint8_t device, std::uint8_t function, PciDevice& pciDevice)

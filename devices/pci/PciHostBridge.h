@@ -2,6 +2,7 @@
 
 #include "core/IoDevice.h"
 #include "core/MmioDevice.h"
+#include "core/PciConfigSpace.h"
 #include "core/PciDevice.h"
 
 #include <cstdint>
@@ -61,6 +62,20 @@ private:
         std::uint64_t size { 0 };
     };
 
+    // Minimal PCI host bridge presented at 00:00.0. Guests (notably Linux, whose
+    // type-1 probe sanity-checks bus 0 for a host bridge or Intel function before
+    // enabling PCI) require a device here. Modelled on the Intel 440FX host bridge.
+    class RootBridge final : public PciDevice {
+    public:
+        RootBridge();
+
+        [[nodiscard]] std::uint32_t configRead(std::uint16_t offset, std::uint8_t size) override;
+        void configWrite(std::uint16_t offset, std::uint8_t size, std::uint32_t value) override;
+
+    private:
+        PciConfigSpace m_config;
+    };
+
     [[nodiscard]] static std::size_t functionIndex(std::uint8_t bus, std::uint8_t device, std::uint8_t function);
     [[nodiscard]] PciDevice* deviceForAddress(std::uint32_t address) const;
     [[nodiscard]] PciDevice* deviceForBdf(std::uint8_t bus, std::uint8_t device, std::uint8_t function) const;
@@ -71,6 +86,7 @@ private:
     [[nodiscard]] std::uint64_t configRead(PciDevice& pciDevice, std::uint16_t offset, std::uint8_t size) const;
     void configWrite(PciDevice& pciDevice, std::uint16_t offset, std::uint8_t size, std::uint64_t value);
 
+    RootBridge m_rootBridge;
     std::uint32_t m_configAddress { 0 };
     std::uint64_t m_nextMmioBase { MmioWindowBase };
     std::vector<PciDevice*> m_functions;
