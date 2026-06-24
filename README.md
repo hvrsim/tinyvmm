@@ -14,7 +14,9 @@ deliberately minimal, chipset-free substrate:
 - **virtio-blk** and **virtio-console** over modern virtio-pci with **MSI-X**
   interrupts (injected through KVM), PCI config via legacy I/O ports and **ECAM**,
   a **16550 serial** console, an in-kernel KVM interrupt controller, and a
-  debug-exit device.
+  debug-exit device. The virtqueues support both the **split** and **packed**
+  layouts with `INDIRECT_DESC`, `EVENT_IDX`, `IN_ORDER`, `RING_RESET`, and
+  `NOTIFICATION_DATA`.
 
 End to end, it runs cloud-hypervisor's **rust-hypervisor-firmware**, which
 enumerates the virtio-blk disk, parses the **GPT**, mounts the **FAT** EFI System

@@ -73,12 +73,13 @@ std::uint64_t VirtioBlk::deviceConfigRead(std::uint64_t offset, std::uint8_t siz
     return value;
 }
 
-void VirtioBlk::processQueue(std::uint16_t, VirtQueue& queue)
+void VirtioBlk::processQueue(std::uint16_t queueIndex, VirtQueue& queue)
 {
     while (std::optional<VirtQueueRequest> request = queue.popAvailable()) {
         const std::uint32_t usedLength = processRequest(queue, *request);
-        queue.pushUsed(request->head, usedLength);
+        queue.pushUsed(*request, usedLength);
     }
+    raiseQueueInterrupt(queueIndex);
 }
 
 std::uint32_t VirtioBlk::processRequest(VirtQueue& queue, const VirtQueueRequest& request)

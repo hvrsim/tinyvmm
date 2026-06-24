@@ -34,7 +34,7 @@ private:
     void receive(std::span<const std::uint8_t> bytes) override;
     void processReceiveQueue(VirtQueue& queue);
     void processTransmitQueue(VirtQueue& queue);
-    [[nodiscard]] bool flushReceiveQueue();
+    void flushReceiveQueue();
     void writeDescriptor(const VirtQueueDescriptor& descriptor, VirtQueue& queue);
 
     std::deque<VirtQueueRequest> m_receiveRequests;

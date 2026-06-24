@@ -38,18 +38,18 @@ std::uint64_t VirtioConsole::deviceConfigRead(std::uint64_t, std::uint8_t) const
 
 void VirtioConsole::processQueue(std::uint16_t queueIndex, VirtQueue& queue)
 {
-    bool deliveredInput = false;
-    {
-        std::lock_guard lock(m_mutex);
-        if (static_cast<QueueIndex>(queueIndex) == QueueIndex::ReceiveQueue) {
-            processReceiveQueue(queue);
-            deliveredInput = flushReceiveQueue();
-        } else if (static_cast<QueueIndex>(queueIndex) == QueueIndex::TransmitQueue)
-            processTransmitQueue(queue);
+    std::lock_guard lock(m_mutex);
+    if (static_cast<QueueIndex>(queueIndex) == QueueIndex::ReceiveQueue) {
+        processReceiveQueue(queue);
+        flushReceiveQueue();
+    } else if (static_cast<QueueIndex>(queueIndex) == QueueIndex::TransmitQueue) {
+        processTransmitQueue(queue);
     }
 
-    if (deliveredInput)
-        raiseQueueInterrupt(queueIndex);
+    // raiseQueueInterrupt consults the queue's suppression state, so it is safe
+    // to call unconditionally; doing so under the lock serialises it against the
+    // console input thread's receive() path.
+    raiseQueueInterrupt(queueIndex);
 }
 
 void VirtioConsole::resetDevice()
@@ -70,13 +70,12 @@ void VirtioConsole::processTransmitQueue(VirtQueue& queue)
     while (std::optional<VirtQueueRequest> request = queue.popAvailable()) {
         for (const VirtQueueDescriptor& descriptor : request->descriptors)
             writeDescriptor(descriptor, queue);
-        queue.pushUsed(request->head, 0);
+        queue.pushUsed(*request, 0);
     }
 }
 
-bool VirtioConsole::flushReceiveQueue()
+void VirtioConsole::flushReceiveQueue()
 {
-    bool delivered = false;
     VirtQueue& receiveQueue = queue(static_cast<std::uint16_t>(QueueIndex::ReceiveQueue));
 
     while (!m_pendingInput.empty() && !m_receiveRequests.empty()) {
@@ -102,11 +101,8 @@ bool VirtioConsole::flushReceiveQueue()
                 break;
         }
 
-        receiveQueue.pushUsed(request.head, usedLength);
-        delivered = true;
+        receiveQueue.pushUsed(request, usedLength);
     }
-
-    return delivered;
 }
 
 void VirtioConsole::writeDescriptor(const VirtQueueDescriptor& descriptor, VirtQueue& queue)
@@ -121,18 +117,14 @@ void VirtioConsole::writeDescriptor(const VirtQueueDescriptor& descriptor, VirtQ
 
 // Host input from the core console loop. Runs on the ConsoleHost thread, so the
 // pending-input buffer and receive virtqueue are guarded by m_mutex against the
-// vCPU thread. Any newly satisfied receive buffers raise the queue interrupt.
+// vCPU thread. raiseQueueInterrupt is called under the lock (and applies its own
+// suppression) so it is serialised against the vCPU's processQueue path.
 void VirtioConsole::receive(std::span<const std::uint8_t> bytes)
 {
-    bool deliveredInput = false;
-    {
-        std::lock_guard lock(m_mutex);
-        m_pendingInput.insert(m_pendingInput.end(), bytes.begin(), bytes.end());
-        deliveredInput = flushReceiveQueue();
-    }
-
-    if (deliveredInput)
-        raiseQueueInterrupt(static_cast<std::uint16_t>(QueueIndex::ReceiveQueue));
+    std::lock_guard lock(m_mutex);
+    m_pendingInput.insert(m_pendingInput.end(), bytes.begin(), bytes.end());
+    flushReceiveQueue();
+    raiseQueueInterrupt(static_cast<std::uint16_t>(QueueIndex::ReceiveQueue));
 }
 
 } // namespace tinyvmm
