@@ -243,6 +243,17 @@ namespace {
         rtc.nameResourceTemplate("_CRS", rtcCrs);
         dsdt.device("\\_SB_.RTC0", rtc);
 
+        // Motherboard resources: reserve the ECAM window so the guest accepts it
+        // as PCIe extended configuration space. Linux only treats MMCONFIG as
+        // usable when it is claimed by a PNP0C01/PNP0C02 device (or E820).
+        AmlBuilder mbrd;
+        mbrd.nameEisaId("_HID", "PNP0C02");
+        mbrd.nameInteger("_UID", 0);
+        AmlBuilder mbrdCrs;
+        mbrdCrs.memory32Fixed(true, static_cast<std::uint32_t>(PciEcamBase), static_cast<std::uint32_t>(PciEcamWindowSize));
+        mbrd.nameResourceTemplate("_CRS", mbrdCrs);
+        dsdt.device("\\_SB_.MBRD", mbrd);
+
         const std::array<std::uint64_t, 4> s5 { AcpiS5SleepType, AcpiS5SleepType, 0, 0 };
         dsdt.namePackage("\\_S5_", s5);
 
@@ -394,9 +405,11 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& initrdPa
     writeAcpiTables(m_memory);
 
     // Build the e820 memory map: low RAM, the ACPI page, more low RAM, the legacy
-    // hole, then RAM up to the top (capped at 4GiB for now).
+    // hole, then RAM up to the top (capped at 4GiB for now). The ECAM window is
+    // marked reserved so the guest accepts it as PCIe extended config space
+    // (Linux's early mmconfig check requires an E820 reservation).
     const std::uint64_t ramTop = std::min<std::uint64_t>(m_memory.size(), FourGiB);
-    std::array<HvmMemmapTableEntry, 5> memmap {};
+    std::array<HvmMemmapTableEntry, 6> memmap {};
     std::uint32_t entries = 0;
     memmap[entries++] = { 0, AcpiRegionAddress, static_cast<std::uint32_t>(MemmapType::Ram), 0 };
     memmap[entries++] = { AcpiRegionAddress, AcpiRegionSize, static_cast<std::uint32_t>(MemmapType::AcpiReclaimable), 0 };
@@ -404,6 +417,7 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& initrdPa
     memmap[entries++] = { 0xa0000, OneMiB - 0xa0000, static_cast<std::uint32_t>(MemmapType::Reserved), 0 };
     if (ramTop > OneMiB)
         memmap[entries++] = { OneMiB, ramTop - OneMiB, static_cast<std::uint32_t>(MemmapType::Ram), 0 };
+    memmap[entries++] = { PciEcamBase, PciEcamWindowSize, static_cast<std::uint32_t>(MemmapType::Reserved), 0 };
 
     std::uint8_t* ram = m_memory.hostData();
     std::memcpy(ram + PvhMemmapAddress, memmap.data(), entries * sizeof(HvmMemmapTableEntry));
