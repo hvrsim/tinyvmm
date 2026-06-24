@@ -9,13 +9,13 @@ namespace tinyvmm {
 
 namespace {
 
-class NullVcpu final : public Vcpu {
-public:
-    void run() override
-    {
-        throw std::runtime_error("no hardware-acceleration backend is available on this platform");
-    }
-};
+    class NullVcpu final : public Vcpu {
+    public:
+        void run() override
+        {
+            throw std::runtime_error("no hardware-acceleration backend is available on this platform");
+        }
+    };
 
 } // namespace
 

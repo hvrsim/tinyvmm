@@ -5,9 +5,9 @@
 namespace tinyvmm {
 
 namespace {
-constexpr std::uint64_t OneMiB = 1ull << 20;
-constexpr std::uint64_t SixteenMiB = 16ull << 20;
-constexpr std::uint64_t FourGiB = 1ull << 32;
+    constexpr std::uint64_t OneMiB = 1ull << 20;
+    constexpr std::uint64_t SixteenMiB = 16ull << 20;
+    constexpr std::uint64_t FourGiB = 1ull << 32;
 } // namespace
 
 Cmos::Cmos(std::uint64_t ramBytes)

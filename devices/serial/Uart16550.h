@@ -23,7 +23,7 @@ public:
     void ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value) override;
 
 private:
-    enum Register : std::uint16_t {
+    enum class Register : std::uint16_t {
         Data = 0, // RBR/THR, or divisor latch low when DLAB is set.
         InterruptEnable = 1, // IER, or divisor latch high when DLAB is set.
         InterruptIdentification = 2, // IIR on read, FCR on write.

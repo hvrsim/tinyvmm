@@ -16,7 +16,7 @@ class MmioBus;
 // trapped port I/O to the IoBus until the guest issues a HLT.
 class KvmVcpu final : public Vcpu {
 public:
-    static std::unique_ptr<Vcpu> create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config);
+    [[nodiscard]] static std::unique_ptr<Vcpu> create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config);
     ~KvmVcpu() override;
 
     KvmVcpu(const KvmVcpu&) = delete;

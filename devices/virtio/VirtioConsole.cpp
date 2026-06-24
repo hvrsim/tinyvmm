@@ -33,7 +33,7 @@ std::uint64_t VirtioConsole::deviceConfigRead(std::uint64_t, std::uint8_t) const
 
 void VirtioConsole::processQueue(std::uint16_t queueIndex, VirtQueue& queue)
 {
-    if (queueIndex == TransmitQueue)
+    if (static_cast<QueueIndex>(queueIndex) == QueueIndex::TransmitQueue)
         processTransmitQueue(queue);
 }
 

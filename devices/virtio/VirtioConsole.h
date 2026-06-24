@@ -20,7 +20,7 @@ public:
     VirtioConsole(ConsoleOutput& output, std::span<std::uint8_t> guestRam);
 
 private:
-    enum QueueIndex : std::uint16_t {
+    enum class QueueIndex : std::uint16_t {
         ReceiveQueue = 0,
         TransmitQueue = 1,
     };

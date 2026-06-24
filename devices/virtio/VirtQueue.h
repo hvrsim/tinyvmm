@@ -56,8 +56,7 @@ public:
     template <typename T>
     void writeObject(std::uint64_t address, T value)
     {
-        if (!write(address, { reinterpret_cast<const std::uint8_t*>(&value), sizeof(T) }))
-            return;
+        static_cast<void>(write(address, { reinterpret_cast<const std::uint8_t*>(&value), sizeof(T) }));
     }
 
     [[nodiscard]] bool read(std::uint64_t address, std::span<std::uint8_t> destination) const;

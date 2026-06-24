@@ -12,8 +12,8 @@ namespace tinyvmm {
 
 class ConsoleOutputTarget {
 public:
-    static std::shared_ptr<ConsoleOutputTarget> createStdout();
-    static std::shared_ptr<ConsoleOutputTarget> createFile(std::string_view path);
+    [[nodiscard]] static std::shared_ptr<ConsoleOutputTarget> createStdout();
+    [[nodiscard]] static std::shared_ptr<ConsoleOutputTarget> createFile(std::string_view path);
     ~ConsoleOutputTarget();
 
     ConsoleOutputTarget(const ConsoleOutputTarget&) = delete;

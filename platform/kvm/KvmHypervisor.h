@@ -12,7 +12,7 @@ namespace tinyvmm {
 // Linux hardware-acceleration backend built on the KVM API (/dev/kvm).
 class KvmHypervisor final : public Hypervisor {
 public:
-    static std::unique_ptr<Hypervisor> create();
+    [[nodiscard]] static std::unique_ptr<Hypervisor> create();
     ~KvmHypervisor() override;
 
     KvmHypervisor(const KvmHypervisor&) = delete;

@@ -10,57 +10,57 @@ namespace tinyvmm {
 
 namespace {
 
-// Minimal ELF64 definitions (defined locally so the loader builds on every host,
-// not just those with <elf.h>). Only the fields the PVH loader needs are used.
-struct Elf64Header {
-    std::uint8_t ident[16];
-    std::uint16_t type;
-    std::uint16_t machine;
-    std::uint32_t version;
-    std::uint64_t entry;
-    std::uint64_t phoff;
-    std::uint64_t shoff;
-    std::uint32_t flags;
-    std::uint16_t ehsize;
-    std::uint16_t phentsize;
-    std::uint16_t phnum;
-    std::uint16_t shentsize;
-    std::uint16_t shnum;
-    std::uint16_t shstrndx;
-};
+    // Minimal ELF64 definitions (defined locally so the loader builds on every host,
+    // not just those with <elf.h>). Only the fields the PVH loader needs are used.
+    struct Elf64Header {
+        std::uint8_t ident[16];
+        std::uint16_t type;
+        std::uint16_t machine;
+        std::uint32_t version;
+        std::uint64_t entry;
+        std::uint64_t phoff;
+        std::uint64_t shoff;
+        std::uint32_t flags;
+        std::uint16_t ehsize;
+        std::uint16_t phentsize;
+        std::uint16_t phnum;
+        std::uint16_t shentsize;
+        std::uint16_t shnum;
+        std::uint16_t shstrndx;
+    };
 
-struct Elf64ProgramHeader {
-    std::uint32_t type;
-    std::uint32_t flags;
-    std::uint64_t offset;
-    std::uint64_t vaddr;
-    std::uint64_t paddr;
-    std::uint64_t filesz;
-    std::uint64_t memsz;
-    std::uint64_t align;
-};
+    struct Elf64ProgramHeader {
+        std::uint32_t type;
+        std::uint32_t flags;
+        std::uint64_t offset;
+        std::uint64_t vaddr;
+        std::uint64_t paddr;
+        std::uint64_t filesz;
+        std::uint64_t memsz;
+        std::uint64_t align;
+    };
 
-constexpr std::uint32_t ProgramTypeLoad = 1;
-constexpr std::uint32_t ProgramTypeNote = 4;
-constexpr std::uint16_t MachineX86_64 = 62;
-constexpr std::uint8_t ElfClass64 = 2;
-constexpr std::uint8_t ElfDataLittleEndian = 1;
+    constexpr std::uint32_t ProgramTypeLoad = 1;
+    constexpr std::uint32_t ProgramTypeNote = 4;
+    constexpr std::uint16_t MachineX86_64 = 62;
+    constexpr std::uint8_t ElfClass64 = 2;
+    constexpr std::uint8_t ElfDataLittleEndian = 1;
 
-// Reads a trivially-copyable value from the ELF byte span at a given offset,
-// returning false on an out-of-bounds read (handles unaligned data safely).
-template<typename T>
-bool readAt(std::span<const std::uint8_t> bytes, std::size_t offset, T& out)
-{
-    if (offset > bytes.size() || bytes.size() - offset < sizeof(T))
-        return false;
-    std::memcpy(&out, bytes.data() + offset, sizeof(T));
-    return true;
-}
+    // Reads a trivially-copyable value from the ELF byte span at a given offset,
+    // returning false on an out-of-bounds read (handles unaligned data safely).
+    template <typename T>
+    bool readAt(std::span<const std::uint8_t> bytes, std::size_t offset, T& out)
+    {
+        if (offset > bytes.size() || bytes.size() - offset < sizeof(T))
+            return false;
+        std::memcpy(&out, bytes.data() + offset, sizeof(T));
+        return true;
+    }
 
-constexpr std::uint64_t alignUp4(std::uint64_t value)
-{
-    return (value + 3) & ~std::uint64_t { 3 };
-}
+    constexpr std::uint64_t alignUp4(std::uint64_t value)
+    {
+        return (value + 3) & ~std::uint64_t { 3 };
+    }
 
 } // namespace
 
@@ -76,7 +76,10 @@ void PvhImage::parse()
     if (!readAt(m_elf, 0, header))
         return;
 
-    if (std::memcmp(header.ident, "\x7f""ELF", 4) != 0)
+    if (std::memcmp(header.ident, "\x7f"
+                                  "ELF",
+            4)
+        != 0)
         return;
     if (header.ident[4] != ElfClass64 || header.ident[5] != ElfDataLittleEndian)
         return;

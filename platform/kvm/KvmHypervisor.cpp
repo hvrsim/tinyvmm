@@ -17,10 +17,10 @@ namespace tinyvmm {
 
 namespace {
 
-[[noreturn]] void throwErrno(const char* what)
-{
-    throw std::system_error(errno, std::generic_category(), what);
-}
+    [[noreturn]] void throwErrno(const char* what)
+    {
+        throw std::system_error(errno, std::generic_category(), what);
+    }
 
 } // namespace
 

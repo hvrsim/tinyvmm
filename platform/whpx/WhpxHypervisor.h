@@ -12,7 +12,7 @@ namespace tinyvmm {
 // is not yet implemented.
 class WhpxHypervisor final : public Hypervisor {
 public:
-    static std::unique_ptr<Hypervisor> create();
+    [[nodiscard]] static std::unique_ptr<Hypervisor> create();
 
     [[nodiscard]] std::string_view name() const override { return "WHPX"; }
     void mapMemory(const MemoryRegion& region) override;

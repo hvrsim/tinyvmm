@@ -33,6 +33,7 @@ using namespace tinyvmm;
 //
 //   mov al, <ch> ; out 0xe9, al   (repeated for "tinyvmm\n")
 //   hlt
+// clang-format off
 constexpr std::array<std::uint8_t, 33> demoPayload {
     0xb0, 0x74, 0xe6, 0xe9, // 't'
     0xb0, 0x69, 0xe6, 0xe9, // 'i'
@@ -44,6 +45,7 @@ constexpr std::array<std::uint8_t, 33> demoPayload {
     0xb0, 0x0a, 0xe6, 0xe9, // '\n'
     0xf4, // hlt
 };
+// clang-format on
 
 enum class ConsoleKind {
     Debug,

@@ -15,22 +15,22 @@ enum class LogLevel {
 
 namespace detail {
 
-constexpr std::string_view logLevelTag(LogLevel level)
-{
-    switch (level) {
-    case LogLevel::Info:
-        return "info";
-    case LogLevel::Warning:
-        return "warn";
-    case LogLevel::Error:
-        return "error";
+    constexpr std::string_view logLevelTag(LogLevel level)
+    {
+        switch (level) {
+        case LogLevel::Info:
+            return "info";
+        case LogLevel::Warning:
+            return "warn";
+        case LogLevel::Error:
+            return "error";
+        }
+        return "?";
     }
-    return "?";
-}
 
 } // namespace detail
 
-template<typename... Args>
+template <typename... Args>
 void logMessage(LogLevel level, std::format_string<Args...> format, Args&&... args)
 {
     // All hypervisor diagnostics go to stderr so the guest's serial console
@@ -39,19 +39,19 @@ void logMessage(LogLevel level, std::format_string<Args...> format, Args&&... ar
               << std::format(format, std::forward<Args>(args)...) << '\n';
 }
 
-template<typename... Args>
+template <typename... Args>
 void logInfo(std::format_string<Args...> format, Args&&... args)
 {
     logMessage(LogLevel::Info, format, std::forward<Args>(args)...);
 }
 
-template<typename... Args>
+template <typename... Args>
 void logWarning(std::format_string<Args...> format, Args&&... args)
 {
     logMessage(LogLevel::Warning, format, std::forward<Args>(args)...);
 }
 
-template<typename... Args>
+template <typename... Args>
 void logError(std::format_string<Args...> format, Args&&... args)
 {
     logMessage(LogLevel::Error, format, std::forward<Args>(args)...);

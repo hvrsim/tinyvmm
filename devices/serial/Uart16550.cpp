@@ -77,8 +77,8 @@ void Uart16550::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t val
 
 std::uint8_t Uart16550::readRegister(std::uint16_t offset)
 {
-    switch (offset) {
-    case Data: {
+    switch (static_cast<Register>(offset)) {
+    case Register::Data: {
         if (divisorLatchActive())
             return m_divisorLow;
         if (m_receiveFifo.empty())
@@ -87,22 +87,22 @@ std::uint8_t Uart16550::readRegister(std::uint16_t offset)
         m_receiveFifo.pop_front();
         return value;
     }
-    case InterruptEnable:
+    case Register::InterruptEnable:
         return divisorLatchActive() ? m_divisorHigh : m_interruptEnable;
-    case InterruptIdentification:
+    case Register::InterruptIdentification:
         return interruptIdentification();
-    case LineControl:
+    case Register::LineControl:
         return m_lineControl;
-    case ModemControl:
+    case Register::ModemControl:
         return m_modemControl;
-    case LineStatus:
+    case Register::LineStatus:
         return lineStatus();
-    case ModemStatus: {
+    case Register::ModemStatus: {
         const std::uint8_t value = modemStatus();
         m_modemStatusDelta = 0;
         return value;
     }
-    case Scratch:
+    case Register::Scratch:
         return m_scratch;
     default:
         return 0xff;
@@ -111,20 +111,20 @@ std::uint8_t Uart16550::readRegister(std::uint16_t offset)
 
 void Uart16550::writeRegister(std::uint16_t offset, std::uint8_t value)
 {
-    switch (offset) {
-    case Data:
+    switch (static_cast<Register>(offset)) {
+    case Register::Data:
         if (divisorLatchActive())
             m_divisorLow = value;
         else
             transmit(value);
         break;
-    case InterruptEnable:
+    case Register::InterruptEnable:
         if (divisorLatchActive())
             m_divisorHigh = value;
         else
             m_interruptEnable = value & IerMask;
         break;
-    case InterruptIdentification:
+    case Register::InterruptIdentification:
         m_fifoControl = value & FcrWritableMask;
         if (value & FcrClearReceive)
             clearReceiveFifo();
@@ -133,16 +133,16 @@ void Uart16550::writeRegister(std::uint16_t offset, std::uint8_t value)
         if (!(value & FcrFifoEnable))
             clearReceiveFifo();
         break;
-    case LineControl:
+    case Register::LineControl:
         m_lineControl = value;
         break;
-    case ModemControl: {
+    case Register::ModemControl: {
         const std::uint8_t oldStatus = modemStatus();
         m_modemControl = value & McrWritableMask;
         updateModemDelta(oldStatus, modemStatus());
         break;
     }
-    case Scratch:
+    case Register::Scratch:
         m_scratch = value;
         break;
     default:

@@ -12,7 +12,7 @@ namespace tinyvmm {
 // no accelerator is available.
 class NullHypervisor final : public Hypervisor {
 public:
-    static std::unique_ptr<Hypervisor> create();
+    [[nodiscard]] static std::unique_ptr<Hypervisor> create();
 
     [[nodiscard]] std::string_view name() const override { return "null"; }
     void mapMemory(const MemoryRegion& region) override;

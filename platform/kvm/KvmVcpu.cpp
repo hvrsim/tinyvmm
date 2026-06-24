@@ -11,29 +11,37 @@
 
 #include <cerrno>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <utility>
 
 namespace tinyvmm {
 
 namespace {
 
-[[noreturn]] void throwErrno(const char* what)
-{
-    throw std::system_error(errno, std::generic_category(), what);
-}
+    [[noreturn]] void throwErrno(const char* what)
+    {
+        throw std::system_error(errno, std::generic_category(), what);
+    }
 
-// Lightweight execution tracing, enabled by setting TINYVMM_TRACE in the
-// environment. Prints each KVM exit to stderr to aid bring-up of new guests.
-bool traceEnabled()
-{
-    static const bool enabled = std::getenv("TINYVMM_TRACE") != nullptr;
-    return enabled;
-}
+    // Lightweight execution tracing, enabled by setting TINYVMM_TRACE in the
+    // environment. Prints each KVM exit to stderr to aid bring-up of new guests.
+    bool traceEnabled()
+    {
+        static const bool enabled = std::getenv("TINYVMM_TRACE") != nullptr;
+        return enabled;
+    }
+
+    template <typename... Args>
+    void trace(std::format_string<Args...> format, Args&&... args)
+    {
+        std::cerr << std::format(format, std::forward<Args>(args)...);
+    }
 
 } // namespace
 
@@ -167,18 +175,15 @@ void KvmVcpu::run()
 
             if (traceEnabled()) {
                 if (m_run->exit_reason == KVM_EXIT_MMIO) {
-                    std::fprintf(stderr, "[trace] MMIO %s addr=0x%llx len=%u rip=0x%llx\n",
+                    trace("[trace] MMIO {} addr={:#x} len={} rip={:#x}\n",
                         m_run->mmio.is_write ? "write" : "read",
-                        static_cast<unsigned long long>(m_run->mmio.phys_addr), m_run->mmio.len,
-                        static_cast<unsigned long long>(instructionPointer()));
+                        m_run->mmio.phys_addr, m_run->mmio.len, instructionPointer());
                 } else if (m_run->exit_reason == KVM_EXIT_IO) {
-                    std::fprintf(stderr, "[trace] IO %s port=0x%x size=%u rip=0x%llx\n",
+                    trace("[trace] IO {} port={:#x} size={} rip={:#x}\n",
                         m_run->io.direction == KVM_EXIT_IO_OUT ? "out" : "in",
-                        m_run->io.port, m_run->io.size,
-                        static_cast<unsigned long long>(instructionPointer()));
+                        m_run->io.port, m_run->io.size, instructionPointer());
                 } else {
-                    std::fprintf(stderr, "[trace] exit=%u rip=0x%llx\n", m_run->exit_reason,
-                        static_cast<unsigned long long>(instructionPointer()));
+                    trace("[trace] exit={} rip={:#x}\n", m_run->exit_reason, instructionPointer());
                 }
             }
 
