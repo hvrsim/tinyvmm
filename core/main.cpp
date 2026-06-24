@@ -1,5 +1,7 @@
+#include "core/AcpiPlatform.h"
 #include "core/Logging.h"
 #include "core/Machine.h"
+#include "devices/acpi/AcpiPm.h"
 #include "devices/console/ConsoleOutput.h"
 #include "devices/debug/DebugExit.h"
 #include "devices/pci/PciHostBridge.h"
@@ -185,6 +187,8 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
     std::optional<DebugConsole> firmwareDebug;
     std::optional<VirtioConsole> virtioConsole;
     DebugExit debugExit;
+    AcpiPm acpiPm;
+    Cmos cmos(config.memorySizeBytes);
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
@@ -197,6 +201,8 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
         machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, *firmwareDebug);
     }
     machine.addIoDevice(DebugExit::Port, DebugExit::Port, debugExit);
+    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmResetPort, acpiPm);
+    machine.addIoDevice(Cmos::IndexPort, Cmos::DataPort, cmos);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
@@ -233,6 +239,7 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
     std::optional<DebugConsole> firmwareDebug;
     std::optional<VirtioConsole> virtioConsole;
     Cmos cmos(config.memorySizeBytes);
+    AcpiPm acpiPm;
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
@@ -245,6 +252,7 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
         machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, *firmwareDebug);
     }
     machine.addIoDevice(Cmos::IndexPort, Cmos::DataPort, cmos);
+    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmResetPort, acpiPm);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);

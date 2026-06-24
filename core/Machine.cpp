@@ -1,5 +1,7 @@
 #include "core/Machine.h"
 
+#include "core/AcpiPlatform.h"
+#include "core/Aml.h"
 #include "core/BootProtocol.h"
 #include "core/IoDevice.h"
 #include "core/PciDevice.h"
@@ -11,6 +13,7 @@
 #include <cstring>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace tinyvmm {
 
@@ -30,7 +33,13 @@ namespace {
     constexpr std::uint64_t AcpiRegionSize = 0x1000;
     constexpr std::uint64_t AcpiRsdpAddress = AcpiRegionAddress;
     constexpr std::uint64_t AcpiXsdtAddress = AcpiRegionAddress + 0x100;
-    constexpr std::uint64_t AcpiMcfgAddress = AcpiRegionAddress + 0x200;
+    constexpr std::uint64_t AcpiFadtAddress = AcpiRegionAddress + 0x200;
+    constexpr std::uint64_t AcpiMadtAddress = AcpiRegionAddress + 0x400;
+    constexpr std::uint64_t AcpiMcfgAddress = AcpiRegionAddress + 0x500;
+    constexpr std::uint64_t AcpiDsdtAddress = AcpiRegionAddress + 0x600;
+
+    constexpr std::uint64_t LocalApicAddress = 0xfee00000;
+    constexpr std::uint64_t IoApicAddress = 0xfec00000;
 
 #pragma pack(push, 1)
     struct AcpiTableHeader {
@@ -59,7 +68,33 @@ namespace {
 
     struct AcpiXsdt {
         AcpiTableHeader header;
-        std::uint64_t entries[1];
+        std::uint64_t entries[3];
+    };
+
+    struct AcpiMadt {
+        AcpiTableHeader header;
+        std::uint32_t localApicAddress;
+        std::uint32_t flags;
+        // Processor Local APIC (type 0).
+        std::uint8_t lapicType;
+        std::uint8_t lapicLength;
+        std::uint8_t lapicProcessorId;
+        std::uint8_t lapicApicId;
+        std::uint32_t lapicFlags;
+        // I/O APIC (type 1).
+        std::uint8_t ioapicType;
+        std::uint8_t ioapicLength;
+        std::uint8_t ioapicId;
+        std::uint8_t ioapicReserved;
+        std::uint32_t ioapicAddress;
+        std::uint32_t ioapicGsiBase;
+        // Interrupt Source Override (type 2): ISA IRQ0 -> GSI 2.
+        std::uint8_t isoType;
+        std::uint8_t isoLength;
+        std::uint8_t isoBus;
+        std::uint8_t isoSource;
+        std::uint32_t isoGsi;
+        std::uint16_t isoFlags;
     };
 
     struct AcpiMcfgAllocation {
@@ -79,7 +114,8 @@ namespace {
 
     static_assert(sizeof(AcpiTableHeader) == 36, "ACPI SDT header ABI");
     static_assert(sizeof(AcpiRsdp) == 36, "ACPI 2.0 RSDP ABI");
-    static_assert(sizeof(AcpiXsdt) == 44, "ACPI XSDT ABI");
+    static_assert(sizeof(AcpiXsdt) == 60, "ACPI XSDT ABI");
+    static_assert(sizeof(AcpiMadt) == 74, "ACPI MADT ABI");
     static_assert(sizeof(AcpiMcfgAllocation) == 16, "ACPI MCFG allocation ABI");
     static_assert(sizeof(AcpiMcfg) == 60, "ACPI MCFG ABI");
 
@@ -121,6 +157,106 @@ namespace {
         rsdp.extendedChecksum = acpiChecksum({ data, bytes.size() });
     }
 
+    void putLeBytes(std::uint8_t* destination, std::uint64_t value, std::size_t count)
+    {
+        for (std::size_t i = 0; i < count; ++i)
+            destination[i] = static_cast<std::uint8_t>(value >> (8 * i));
+    }
+
+    // Writes a Generic Address Structure for an 8-bit System I/O register.
+    void writeIoGas(std::uint8_t* destination, std::uint16_t port)
+    {
+        destination[0] = 1; // Address space: System I/O.
+        destination[1] = 8; // Register bit width.
+        destination[2] = 0; // Register bit offset.
+        destination[3] = 1; // Access size: byte.
+        putLeBytes(destination + 4, port, 8);
+    }
+
+    // Sets the checksum byte (offset 9) of a standard ACPI table built in place.
+    void finalizeRawTable(std::span<std::uint8_t> table)
+    {
+        table[9] = 0;
+        table[9] = acpiChecksum({ table.data(), table.size() });
+    }
+
+    // A hardware-reduced ACPI 6.3 FADT (FACP), following cloud-hypervisor /
+    // Firecracker: HW_REDUCED_ACPI, sleep control/status and reset registers, and
+    // X_DSDT pointing at the DSDT. IAPC_BOOT_ARCH leaves the CMOS RTC marked
+    // present so the guest binds its real-time clock.
+    std::array<std::uint8_t, 276> buildFadt()
+    {
+        std::array<std::uint8_t, 276> fadt {};
+        std::uint8_t* f = fadt.data();
+        std::memcpy(f, "FACP", 4);
+        putLeBytes(f + 4, fadt.size(), 4); // Length.
+        f[8] = 6; // Major version (ACPI 6.x).
+        std::memcpy(f + 10, "TVMM  ", 6); // OEM ID.
+        std::memcpy(f + 16, "TINYVMM ", 8); // OEM Table ID.
+        putLeBytes(f + 24, 1, 4); // OEM revision.
+        std::memcpy(f + 28, "TVMM", 4); // Creator ID.
+        putLeBytes(f + 32, 1, 4); // Creator revision.
+        putLeBytes(f + 40, AcpiDsdtAddress, 4); // DSDT (32-bit).
+        f[108] = 0x32; // RTC century register index.
+        putLeBytes(f + 109, 0x0001, 2); // IAPC_BOOT_ARCH: legacy devices present, RTC present.
+        putLeBytes(f + 112, (1u << 20) | (1u << 10), 4); // HW_REDUCED_ACPI | RESET_REG_SUP.
+        writeIoGas(f + 116, AcpiPmResetPort); // RESET_REG.
+        f[128] = AcpiPmResetValue; // RESET_VALUE.
+        f[131] = 3; // FADT minor version (ACPI 6.3).
+        putLeBytes(f + 140, AcpiDsdtAddress, 8); // X_DSDT.
+        writeIoGas(f + 244, AcpiPmSleepControlPort); // SLEEP_CONTROL_REG.
+        writeIoGas(f + 256, AcpiPmSleepStatusPort); // SLEEP_STATUS_REG.
+        std::memcpy(f + 268, "TINYVMM", 7); // Hypervisor Vendor Identity.
+        finalizeRawTable(fadt);
+        return fadt;
+    }
+
+    // The DSDT: a PCI host bridge (PNP0A08/PNP0A03) describing the bus, ECAM, and
+    // MMIO/I/O windows, the CMOS RTC (PNP0B00), and the \_S5 soft-off package.
+    std::vector<std::uint8_t> buildDsdt()
+    {
+        AmlBuilder dsdt;
+
+        AmlBuilder pci0;
+        pci0.nameEisaId("_HID", "PNP0A08");
+        pci0.nameEisaId("_CID", "PNP0A03");
+        pci0.nameInteger("_ADR", 0);
+        pci0.nameInteger("_SEG", 0);
+        pci0.nameInteger("_UID", 0);
+        pci0.nameInteger("_BBN", 0);
+        pci0.nameInteger("_CCA", 1);
+        AmlBuilder crs;
+        crs.wordBusNumber(0x00, 0x00);
+        crs.ioPort(0xcf8, 0xcf8, 1, 8);
+        crs.memory32Fixed(true, static_cast<std::uint32_t>(PciEcamBase), static_cast<std::uint32_t>(PciEcamWindowSize));
+        crs.dwordMemory(static_cast<std::uint32_t>(PciMmioWindowBase),
+            static_cast<std::uint32_t>(PciMmioWindowBase + PciMmioWindowSize - 1));
+        crs.wordIo(0x0000, 0x0cf7);
+        crs.wordIo(0x0d00, 0xffff);
+        pci0.nameResourceTemplate("_CRS", crs);
+        dsdt.device("\\_SB_.PCI0", pci0);
+
+        AmlBuilder rtc;
+        rtc.nameEisaId("_HID", "PNP0B00");
+        AmlBuilder rtcCrs;
+        rtcCrs.ioPort(0x70, 0x70, 1, 2);
+        rtc.nameResourceTemplate("_CRS", rtcCrs);
+        dsdt.device("\\_SB_.RTC0", rtc);
+
+        const std::array<std::uint64_t, 4> s5 { AcpiS5SleepType, AcpiS5SleepType, 0, 0 };
+        dsdt.namePackage("\\_S5_", s5);
+
+        const std::span<const std::uint8_t> body = dsdt.bytes();
+        AcpiTableHeader header {};
+        fillAcpiHeader(header, "DSDT", static_cast<std::uint32_t>(sizeof(AcpiTableHeader) + body.size()), 2);
+
+        std::vector<std::uint8_t> table(sizeof(AcpiTableHeader) + body.size());
+        std::memcpy(table.data(), &header, sizeof(AcpiTableHeader));
+        std::memcpy(table.data() + sizeof(AcpiTableHeader), body.data(), body.size());
+        finalizeRawTable(table);
+        return table;
+    }
+
     void writeAcpiTables(GuestMemory& memory)
     {
         if (memory.size() < AcpiRegionAddress + AcpiRegionSize)
@@ -137,9 +273,37 @@ namespace {
         };
         setAcpiTableChecksum(mcfg);
 
+        AcpiMadt madt {};
+        fillAcpiHeader(madt.header, "APIC", sizeof(madt), 4);
+        madt.localApicAddress = static_cast<std::uint32_t>(LocalApicAddress);
+        madt.flags = 1; // PCAT_COMPAT: an 8259 PIC pair is present.
+        madt.lapicType = 0;
+        madt.lapicLength = 8;
+        madt.lapicProcessorId = 0;
+        madt.lapicApicId = 0;
+        madt.lapicFlags = 1; // Enabled.
+        madt.ioapicType = 1;
+        madt.ioapicLength = 12;
+        madt.ioapicId = 0;
+        madt.ioapicReserved = 0;
+        madt.ioapicAddress = static_cast<std::uint32_t>(IoApicAddress);
+        madt.ioapicGsiBase = 0;
+        madt.isoType = 2;
+        madt.isoLength = 10;
+        madt.isoBus = 0; // ISA.
+        madt.isoSource = 0; // IRQ 0 (PIT).
+        madt.isoGsi = 2; // Routed to GSI 2 on the I/O APIC.
+        madt.isoFlags = 0; // Conforms to bus defaults.
+        setAcpiTableChecksum(madt);
+
+        const std::array<std::uint8_t, 276> fadt = buildFadt();
+        const std::vector<std::uint8_t> dsdt = buildDsdt();
+
         AcpiXsdt xsdt {};
         fillAcpiHeader(xsdt.header, "XSDT", sizeof(xsdt), 1);
-        xsdt.entries[0] = AcpiMcfgAddress;
+        xsdt.entries[0] = AcpiFadtAddress;
+        xsdt.entries[1] = AcpiMadtAddress;
+        xsdt.entries[2] = AcpiMcfgAddress;
         setAcpiTableChecksum(xsdt);
 
         AcpiRsdp rsdp {};
@@ -150,10 +314,16 @@ namespace {
         rsdp.xsdtAddress = AcpiXsdtAddress;
         setRsdpChecksums(rsdp);
 
+        if (AcpiDsdtAddress + dsdt.size() > AcpiRegionAddress + AcpiRegionSize)
+            throw std::runtime_error("ACPI tables exceed the reserved region");
+
         std::uint8_t* ram = memory.hostData();
         std::memcpy(ram + AcpiRsdpAddress, &rsdp, sizeof(rsdp));
         std::memcpy(ram + AcpiXsdtAddress, &xsdt, sizeof(xsdt));
+        std::memcpy(ram + AcpiFadtAddress, fadt.data(), fadt.size());
+        std::memcpy(ram + AcpiMadtAddress, &madt, sizeof(madt));
         std::memcpy(ram + AcpiMcfgAddress, &mcfg, sizeof(mcfg));
+        std::memcpy(ram + AcpiDsdtAddress, dsdt.data(), dsdt.size());
     }
 } // namespace
 

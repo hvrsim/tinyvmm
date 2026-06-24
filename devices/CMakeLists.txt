@@ -1,4 +1,5 @@
 target_sources(tinyvmm PRIVATE
+    acpi/AcpiPm.cpp
     console/ConsoleOutput.cpp
     tty/DebugConsole.cpp
     serial/Uart16550.cpp
