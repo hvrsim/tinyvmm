@@ -1,13 +1,26 @@
 #include "devices/rtc/Cmos.h"
 
 #include <algorithm>
+#include <chrono>
 
 namespace tinyvmm {
 
 namespace {
+
     constexpr std::uint64_t OneMiB = 1ull << 20;
     constexpr std::uint64_t SixteenMiB = 16ull << 20;
     constexpr std::uint64_t FourGiB = 1ull << 32;
+
+    constexpr std::uint8_t StatusBSet = 0x80; // Halt the clock to set the time.
+    constexpr std::uint8_t StatusB24Hour = 0x02; // 1 = 24-hour, 0 = 12-hour.
+    constexpr std::uint8_t StatusBBinary = 0x04; // 1 = binary, 0 = BCD (DM bit).
+    constexpr std::uint8_t StatusAUpdateInProgress = 0x80;
+
+    // The MC146818 asserts UIP roughly 244 us before each one-second update so a
+    // guest can detect, and read around, the moment the time registers change.
+    constexpr std::int64_t UpdateWindowMicros = 244;
+    constexpr std::int64_t MicrosPerSecond = 1'000'000;
+
 } // namespace
 
 Cmos::Cmos(std::uint64_t ramBytes)
@@ -30,11 +43,13 @@ Cmos::Cmos(std::uint64_t ramBytes)
 
     // No memory above 4 GiB (registers 0x5B-0x5D stay zero).
 
-    // Minimal valid RTC state: 24-hour BCD clock, update done, battery good.
-    m_registers[0x0a] = 0x26; // Status A: oscillator on, ~1 kHz rate.
-    m_registers[0x0b] = 0x02; // Status B: 24-hour, BCD.
-    m_registers[0x0c] = 0x00; // Status C: no interrupts pending.
+    // Control/status registers: 24-hour BCD clock, oscillator running, valid time.
+    m_registers[0x0a] = 0x26; // Status A: oscillator on, ~1.024 kHz rate.
+    m_registers[0x0b] = StatusB24Hour; // Status B: 24-hour, BCD, no interrupts.
+    m_registers[0x0c] = 0x00; // Status C: no interrupt flags pending.
     m_registers[0x0d] = 0x80; // Status D: RTC has power (valid time).
+
+    m_staged = hostTime();
 }
 
 void Cmos::writeWord(std::uint8_t index, std::uint16_t value)
@@ -43,11 +58,250 @@ void Cmos::writeWord(std::uint8_t index, std::uint16_t value)
     m_registers[index + 1] = static_cast<std::uint8_t>(value >> 8);
 }
 
+bool Cmos::clockHalted() const
+{
+    return (m_registers[0x0b] & StatusBSet) != 0;
+}
+
+bool Cmos::binaryMode() const
+{
+    return (m_registers[0x0b] & StatusBBinary) != 0;
+}
+
+bool Cmos::twentyFourHour() const
+{
+    return (m_registers[0x0b] & StatusB24Hour) != 0;
+}
+
+bool Cmos::updateInProgress() const
+{
+    if (clockHalted())
+        return false;
+
+    namespace ch = std::chrono;
+    const auto now = ch::system_clock::now() + ch::seconds { m_timeOffsetSeconds };
+    const auto withinSecond = now - ch::floor<ch::seconds>(now);
+    const std::int64_t micros = ch::duration_cast<ch::microseconds>(withinSecond).count();
+    return micros >= MicrosPerSecond - UpdateWindowMicros;
+}
+
+bool Cmos::isClockRegister(std::uint8_t index)
+{
+    switch (index) {
+    case 0x00: // Seconds.
+    case 0x02: // Minutes.
+    case 0x04: // Hours.
+    case 0x06: // Weekday.
+    case 0x07: // Day of month.
+    case 0x08: // Month.
+    case 0x09: // Year.
+    case 0x32: // Century.
+        return true;
+    default:
+        return false;
+    }
+}
+
+Cmos::DateTime Cmos::hostTime() const
+{
+    namespace ch = std::chrono;
+    const auto now = ch::system_clock::now() + ch::seconds { m_timeOffsetSeconds };
+    const auto seconds = ch::floor<ch::seconds>(now);
+    const auto days = ch::floor<ch::days>(seconds);
+    const ch::year_month_day date { days };
+    const ch::hh_mm_ss<ch::seconds> time { seconds - days };
+    const ch::weekday weekday { days };
+
+    DateTime result;
+    result.year = static_cast<int>(date.year());
+    result.month = static_cast<int>(static_cast<unsigned>(date.month()));
+    result.day = static_cast<int>(static_cast<unsigned>(date.day()));
+    result.weekday = static_cast<int>(weekday.c_encoding()) + 1; // chrono: 0 = Sunday.
+    result.hour = static_cast<int>(time.hours().count());
+    result.minute = static_cast<int>(time.minutes().count());
+    result.second = static_cast<int>(time.seconds().count());
+    return result;
+}
+
+std::uint8_t Cmos::encode(int value) const
+{
+    if (binaryMode())
+        return static_cast<std::uint8_t>(value);
+    return static_cast<std::uint8_t>(((value / 10) << 4) | (value % 10));
+}
+
+int Cmos::decode(std::uint8_t value) const
+{
+    if (binaryMode())
+        return value;
+    return ((value >> 4) * 10) + (value & 0x0f);
+}
+
+std::uint8_t Cmos::encodeHour(int hour24) const
+{
+    if (twentyFourHour())
+        return encode(hour24);
+
+    const bool pm = hour24 >= 12;
+    int hour12 = hour24 % 12;
+    if (hour12 == 0)
+        hour12 = 12;
+
+    std::uint8_t encoded = encode(hour12);
+    if (pm)
+        encoded |= 0x80; // 12-hour mode carries PM in the high bit.
+    return encoded;
+}
+
+int Cmos::decodeHour(std::uint8_t value) const
+{
+    if (twentyFourHour())
+        return decode(value & 0x7f);
+
+    const bool pm = (value & 0x80) != 0;
+    const int hour12 = decode(value & 0x7f);
+    int hour24 = hour12 % 12;
+    if (pm)
+        hour24 += 12;
+    return hour24;
+}
+
+std::uint8_t Cmos::renderClockRegister(Register reg) const
+{
+    const DateTime time = clockHalted() ? m_staged : hostTime();
+    switch (reg) {
+    case Register::Seconds:
+        return encode(time.second);
+    case Register::Minutes:
+        return encode(time.minute);
+    case Register::Hours:
+        return encodeHour(time.hour);
+    case Register::Weekday:
+        return encode(time.weekday);
+    case Register::DayOfMonth:
+        return encode(time.day);
+    case Register::Month:
+        return encode(time.month);
+    case Register::Year:
+        return encode(time.year % 100);
+    case Register::Century:
+        return encode(time.year / 100);
+    default:
+        return 0;
+    }
+}
+
+void Cmos::stageClockRegister(Register reg, std::uint8_t value)
+{
+    switch (reg) {
+    case Register::Seconds:
+        m_staged.second = decode(value);
+        break;
+    case Register::Minutes:
+        m_staged.minute = decode(value);
+        break;
+    case Register::Hours:
+        m_staged.hour = decodeHour(value);
+        break;
+    case Register::Weekday:
+        m_staged.weekday = decode(value);
+        break;
+    case Register::DayOfMonth:
+        m_staged.day = decode(value);
+        break;
+    case Register::Month:
+        m_staged.month = decode(value);
+        break;
+    case Register::Year:
+        m_staged.year = (m_staged.year / 100) * 100 + decode(value);
+        break;
+    case Register::Century:
+        m_staged.year = decode(value) * 100 + (m_staged.year % 100);
+        break;
+    default:
+        break;
+    }
+}
+
+void Cmos::commitStagedTime()
+{
+    namespace ch = std::chrono;
+    const int month = std::clamp(m_staged.month, 1, 12);
+    const int day = std::clamp(m_staged.day, 1, 31);
+    const int hour = std::clamp(m_staged.hour, 0, 23);
+    const int minute = std::clamp(m_staged.minute, 0, 59);
+    const int second = std::clamp(m_staged.second, 0, 59);
+
+    const ch::year_month_day date {
+        ch::year { m_staged.year },
+        ch::month { static_cast<unsigned>(month) },
+        ch::day { static_cast<unsigned>(day) },
+    };
+    const ch::sys_seconds guest = ch::sys_days { date }
+        + ch::hours { hour } + ch::minutes { minute } + ch::seconds { second };
+    const auto host = ch::floor<ch::seconds>(ch::system_clock::now());
+    m_timeOffsetSeconds = (guest - host).count();
+}
+
+std::uint8_t Cmos::readData() const
+{
+    if (isClockRegister(m_index))
+        return renderClockRegister(static_cast<Register>(m_index));
+
+    switch (static_cast<Register>(m_index)) {
+    case Register::StatusA:
+        return static_cast<std::uint8_t>((m_registers[0x0a] & 0x7f)
+            | (updateInProgress() ? StatusAUpdateInProgress : 0x00));
+    case Register::StatusC:
+        // Reading Status C clears its interrupt flags; tinyvmm never raises an
+        // RTC interrupt, so no flags are ever set.
+        return 0x00;
+    default:
+        return m_registers[m_index & 0x7f];
+    }
+}
+
+void Cmos::writeData(std::uint8_t value)
+{
+    if (isClockRegister(m_index)) {
+        const Register reg = static_cast<Register>(m_index);
+        const bool halted = clockHalted();
+        if (!halted)
+            m_staged = hostTime(); // Edit a snapshot so other fields are preserved.
+        stageClockRegister(reg, value);
+        if (!halted)
+            commitStagedTime();
+        return;
+    }
+
+    switch (static_cast<Register>(m_index)) {
+    case Register::StatusA:
+        m_registers[0x0a] = value & 0x7f; // UIP (bit 7) is read-only.
+        break;
+    case Register::StatusB: {
+        const bool wasHalted = clockHalted();
+        m_registers[0x0b] = value;
+        const bool nowHalted = clockHalted();
+        if (!wasHalted && nowHalted)
+            m_staged = hostTime(); // Begin editing from the current time.
+        else if (wasHalted && !nowHalted)
+            commitStagedTime(); // Apply the time written while halted.
+        break;
+    }
+    case Register::StatusC:
+    case Register::StatusD:
+        break; // Status C and D are read-only.
+    default:
+        m_registers[m_index & 0x7f] = value; // Battery-backed CMOS RAM.
+        break;
+    }
+}
+
 std::uint32_t Cmos::ioRead(std::uint16_t port, std::uint8_t)
 {
     if (port == DataPort)
-        return m_registers[m_index & 0x7f];
-    return 0xff;
+        return readData();
+    return 0xff; // The index port is write-only.
 }
 
 void Cmos::ioWrite(std::uint16_t port, std::uint8_t, std::uint32_t value)
@@ -58,7 +312,7 @@ void Cmos::ioWrite(std::uint16_t port, std::uint8_t, std::uint32_t value)
         return;
     }
     if (port == DataPort)
-        m_registers[m_index & 0x7f] = static_cast<std::uint8_t>(value & 0xff);
+        writeData(static_cast<std::uint8_t>(value & 0xff));
 }
 
 } // namespace tinyvmm
