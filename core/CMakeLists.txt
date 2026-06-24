@@ -4,5 +4,6 @@ target_sources(tinyvmm PRIVATE
     GuestMemory.cpp
     MappedFile.cpp
     PvhImage.cpp
+    PciConfigSpace.cpp
     IoBus.cpp
     MmioBus.cpp)

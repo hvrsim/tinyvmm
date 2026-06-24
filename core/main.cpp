@@ -60,17 +60,19 @@ int runKernel(MachineConfig config, const std::string& diskPath)
     DebugConsole firmwareDebug(stdout);
     DebugExit debugExit;
     PciHostBridge pciHostBridge;
+    PciEcamWindow pciEcamWindow(pciHostBridge);
 
     machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
     machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, firmwareDebug);
     machine.addIoDevice(DebugExit::Port, DebugExit::Port, debugExit);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
+    machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
+    machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
 
     std::optional<VirtioBlk> disk;
     if (!diskPath.empty()) {
         disk.emplace(diskPath, machine.guestRam());
         pciHostBridge.addDevice(0, 1, 0, *disk);
-        machine.addMmioDevice(VirtioBlk::BarBase, VirtioBlk::BarSize, *disk);
     }
 
     logInfo("PVH-booting kernel on the {} backend with {} MiB of RAM",
@@ -92,11 +94,14 @@ int runFirmware(MachineConfig config)
     DebugConsole firmwareDebug(stdout); // SeaBIOS/OVMF 0x402 debug port -> stdout.
     Cmos cmos(config.memorySizeBytes);
     PciHostBridge pciHostBridge;
+    PciEcamWindow pciEcamWindow(pciHostBridge);
 
     machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
     machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, firmwareDebug);
     machine.addIoDevice(Cmos::IndexPort, Cmos::DataPort, cmos);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
+    machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
+    machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
 
     logInfo("booting firmware on the {} backend with {} MiB of RAM",
         machine.hypervisorName(), config.memorySizeBytes >> 20);

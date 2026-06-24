@@ -1,0 +1,78 @@
+#pragma once
+
+#include "core/MmioDevice.h"
+#include "core/PciConfigSpace.h"
+#include "core/PciDevice.h"
+#include "devices/virtio/VirtQueue.h"
+
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace tinyvmm {
+
+struct VirtioPciDeviceConfig {
+    std::uint16_t virtioDeviceId { 0 };
+    std::uint8_t classCode { 0 };
+    std::uint8_t subclass { 0 };
+    std::uint8_t programmingInterface { 0 };
+    std::uint16_t queueCount { 1 };
+    std::uint16_t queueSize { 256 };
+    std::uint64_t deviceFeatures { 0 };
+    std::uint32_t deviceConfigSize { 0x1000 };
+};
+
+class VirtioPciDevice : public PciDevice, public MmioDevice {
+public:
+    static constexpr std::uint16_t PciVendorId = 0x1af4;
+    static constexpr std::uint64_t BarSize = 0x4000;
+
+    [[nodiscard]] std::uint32_t configRead(std::uint16_t offset, std::uint8_t size) override;
+    void configWrite(std::uint16_t offset, std::uint8_t size, std::uint32_t value) override;
+    [[nodiscard]] std::uint8_t barCount() const override { return m_configSpace.barCount(); }
+    [[nodiscard]] PciBar bar(std::uint8_t index) const override { return m_configSpace.bar(index); }
+    void setBarBase(std::uint8_t index, std::uint64_t base) override { m_configSpace.setBarBase(index, base); }
+    [[nodiscard]] bool ioSpaceEnabled() const override { return m_configSpace.ioSpaceEnabled(); }
+    [[nodiscard]] bool memorySpaceEnabled() const override { return m_configSpace.memorySpaceEnabled(); }
+    [[nodiscard]] bool busMasterEnabled() const override { return m_configSpace.busMasterEnabled(); }
+
+    [[nodiscard]] std::uint64_t mmioRead(std::uint64_t offset, std::uint8_t size) override;
+    void mmioWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value) override;
+
+protected:
+    VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<std::uint8_t> guestRam);
+    virtual ~VirtioPciDevice() = default;
+
+    [[nodiscard]] std::uint64_t driverFeatures() const { return m_driverFeatures; }
+    [[nodiscard]] VirtQueue& queue(std::uint16_t index) { return m_queues[index]; }
+
+    [[nodiscard]] virtual std::uint64_t deviceConfigRead(std::uint64_t offset, std::uint8_t size) const = 0;
+    virtual void deviceConfigWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value);
+    virtual void resetDevice();
+    virtual void processQueue(std::uint16_t queueIndex, VirtQueue& queue) = 0;
+
+private:
+    static constexpr std::uint64_t CommonCfgOffset = 0x0000;
+    static constexpr std::uint64_t NotifyOffset = 0x1000;
+    static constexpr std::uint64_t IsrOffset = 0x2000;
+    static constexpr std::uint64_t DeviceCfgOffset = 0x3000;
+
+    [[nodiscard]] std::uint64_t commonRead(std::uint64_t offset, std::uint8_t size) const;
+    void commonWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value);
+    [[nodiscard]] VirtQueue* selectedQueue();
+    [[nodiscard]] const VirtQueue* selectedQueue() const;
+    void resetTransport();
+
+    PciConfigSpace m_configSpace;
+    std::vector<VirtQueue> m_queues;
+    std::uint64_t m_deviceFeatures { 0 };
+    std::uint32_t m_deviceFeatureSelect { 0 };
+    std::uint32_t m_driverFeatureSelect { 0 };
+    std::uint64_t m_driverFeatures { 0 };
+    std::uint16_t m_queueSelect { 0 };
+    std::uint8_t m_deviceStatus { 0 };
+    std::uint8_t m_configGeneration { 0 };
+    std::uint8_t m_isrStatus { 0 };
+};
+
+} // namespace tinyvmm

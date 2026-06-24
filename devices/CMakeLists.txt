@@ -4,4 +4,6 @@ target_sources(tinyvmm PRIVATE
     rtc/Cmos.cpp
     pci/PciHostBridge.cpp
     debug/DebugExit.cpp
+    virtio/VirtQueue.cpp
+    virtio/VirtioPciDevice.cpp
     virtio/VirtioBlk.cpp)

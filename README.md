@@ -11,9 +11,9 @@ deliberately minimal, chipset-free substrate:
 
 - **PVH direct boot** (Xen `hvm_start_info`) — no `fw_cfg`, no legacy BIOS. The
   VMM loads a PVH ELF, builds an e820 map, and enters 32-bit protected mode.
-- **virtio-blk** over modern virtio-pci, **PCIe**-style config via the I/O ports,
-  a **16550 serial** console, an in-kernel KVM interrupt controller, and a
-  debug-exit device.
+- **virtio-blk** over modern virtio-pci, PCI config via legacy I/O ports and
+  **ECAM**, a **16550 serial** console, an in-kernel KVM interrupt controller,
+  and a debug-exit device.
 
 End to end, it runs cloud-hypervisor's **rust-hypervisor-firmware**, which
 enumerates the virtio-blk disk, parses the **GPT**, mounts the **FAT** EFI System
@@ -33,10 +33,11 @@ smallest smoke tests. The **WHPX** (Windows) backend is scaffolded.
 ## Layout
 
 - `core/` — hypervisor model and interfaces (`Machine`, `Hypervisor`, `Vcpu`,
-  `GuestMemory`, `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`, `PciDevice`, the PVH
-  boot protocol and ELF loader).
+  `GuestMemory`, `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`,
+  `PciDevice`/`PciConfigSpace`, the PVH boot protocol and ELF loader).
 - `devices/` — device emulation: `serial/Uart16550`, `pci/PciHostBridge`,
-  `virtio/VirtioBlk`, `rtc/Cmos`, `tty/DebugConsole`, `debug/DebugExit`.
+  `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`, `rtc/Cmos`,
+  `tty/DebugConsole`, `debug/DebugExit`.
 - `platform/` — OS-specific backends (`kvm/`, `whpx/`, `null/`) selected at
   configure time, plus the backend factory.
 - `scripts/` — helpers to generate bootable test artifacts.

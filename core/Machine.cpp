@@ -2,27 +2,158 @@
 
 #include "core/BootProtocol.h"
 #include "core/IoDevice.h"
+#include "core/PciDevice.h"
 #include "core/PvhImage.h"
 #include "core/Vcpu.h"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <span>
 #include <stdexcept>
 
 namespace tinyvmm {
 
 namespace {
-constexpr std::uint64_t OneMiB = 0x100000ull;
-constexpr std::uint64_t FourGiB = 0x100000000ull;
-constexpr std::size_t MaxIsaBiosSize = 128 * 1024;
+    constexpr std::uint64_t OneMiB = 0x100000ull;
+    constexpr std::uint64_t FourGiB = 0x100000000ull;
+    constexpr std::size_t MaxIsaBiosSize = 128 * 1024;
 
-// Low-memory layout for the PVH boot-info structures the VMM hands the guest.
-// These sit well below the typical >=1MiB load address of PVH payloads.
-constexpr std::uint64_t PvhStartInfoAddress = 0x6000;
-constexpr std::uint64_t PvhMemmapAddress = 0x7000;
-constexpr std::uint64_t PvhCmdlineAddress = 0x8000;
-constexpr std::size_t PvhCmdlineMaxLength = 0x800;
+    // Low-memory layout for the PVH boot-info structures the VMM hands the guest.
+    // These sit well below the typical >=1MiB load address of PVH payloads.
+    constexpr std::uint64_t PvhStartInfoAddress = 0x6000;
+    constexpr std::uint64_t PvhMemmapAddress = 0x7000;
+    constexpr std::uint64_t PvhCmdlineAddress = 0x8000;
+    constexpr std::size_t PvhCmdlineMaxLength = 0x800;
+    constexpr std::uint64_t AcpiRegionAddress = 0x9000;
+    constexpr std::uint64_t AcpiRegionSize = 0x1000;
+    constexpr std::uint64_t AcpiRsdpAddress = AcpiRegionAddress;
+    constexpr std::uint64_t AcpiXsdtAddress = AcpiRegionAddress + 0x100;
+    constexpr std::uint64_t AcpiMcfgAddress = AcpiRegionAddress + 0x200;
+
+#pragma pack(push, 1)
+    struct AcpiTableHeader {
+        char signature[4];
+        std::uint32_t length;
+        std::uint8_t revision;
+        std::uint8_t checksum;
+        char oemId[6];
+        char oemTableId[8];
+        std::uint32_t oemRevision;
+        std::uint32_t creatorId;
+        std::uint32_t creatorRevision;
+    };
+
+    struct AcpiRsdp {
+        char signature[8];
+        std::uint8_t checksum;
+        char oemId[6];
+        std::uint8_t revision;
+        std::uint32_t rsdtAddress;
+        std::uint32_t length;
+        std::uint64_t xsdtAddress;
+        std::uint8_t extendedChecksum;
+        std::uint8_t reserved[3];
+    };
+
+    struct AcpiXsdt {
+        AcpiTableHeader header;
+        std::uint64_t entries[1];
+    };
+
+    struct AcpiMcfgAllocation {
+        std::uint64_t baseAddress;
+        std::uint16_t pciSegmentGroup;
+        std::uint8_t startBus;
+        std::uint8_t endBus;
+        std::uint32_t reserved;
+    };
+
+    struct AcpiMcfg {
+        AcpiTableHeader header;
+        std::uint64_t reserved;
+        AcpiMcfgAllocation allocations[1];
+    };
+#pragma pack(pop)
+
+    static_assert(sizeof(AcpiTableHeader) == 36, "ACPI SDT header ABI");
+    static_assert(sizeof(AcpiRsdp) == 36, "ACPI 2.0 RSDP ABI");
+    static_assert(sizeof(AcpiXsdt) == 44, "ACPI XSDT ABI");
+    static_assert(sizeof(AcpiMcfgAllocation) == 16, "ACPI MCFG allocation ABI");
+    static_assert(sizeof(AcpiMcfg) == 60, "ACPI MCFG ABI");
+
+    void fillAcpiHeader(AcpiTableHeader& header, const char (&signature)[5], std::uint32_t length, std::uint8_t revision)
+    {
+        std::memcpy(header.signature, signature, 4);
+        header.length = length;
+        header.revision = revision;
+        std::memcpy(header.oemId, "TVMM  ", 6);
+        std::memcpy(header.oemTableId, "TINYVMM ", 8);
+        header.oemRevision = 1;
+        header.creatorId = 0x4d4d5654; // "TVMM".
+        header.creatorRevision = 1;
+    }
+
+    std::uint8_t acpiChecksum(std::span<const std::uint8_t> bytes)
+    {
+        std::uint8_t sum = 0;
+        for (std::uint8_t byte : bytes)
+            sum = static_cast<std::uint8_t>(sum + byte);
+        return static_cast<std::uint8_t>(0 - sum);
+    }
+
+    template <typename T>
+    void setAcpiTableChecksum(T& table)
+    {
+        table.header.checksum = 0;
+        auto bytes = std::as_bytes(std::span<T>(&table, 1));
+        table.header.checksum = acpiChecksum({ reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size() });
+    }
+
+    void setRsdpChecksums(AcpiRsdp& rsdp)
+    {
+        rsdp.checksum = 0;
+        rsdp.extendedChecksum = 0;
+        auto bytes = std::as_bytes(std::span<AcpiRsdp>(&rsdp, 1));
+        const auto* data = reinterpret_cast<const std::uint8_t*>(bytes.data());
+        rsdp.checksum = acpiChecksum({ data, 20 });
+        rsdp.extendedChecksum = acpiChecksum({ data, bytes.size() });
+    }
+
+    void writeAcpiTables(GuestMemory& memory)
+    {
+        if (memory.size() < AcpiRegionAddress + AcpiRegionSize)
+            throw std::runtime_error("guest memory is too small for ACPI tables");
+
+        AcpiMcfg mcfg {};
+        fillAcpiHeader(mcfg.header, "MCFG", sizeof(mcfg), 1);
+        mcfg.allocations[0] = {
+            .baseAddress = PciEcamBase,
+            .pciSegmentGroup = 0,
+            .startBus = 0,
+            .endBus = 255,
+            .reserved = 0,
+        };
+        setAcpiTableChecksum(mcfg);
+
+        AcpiXsdt xsdt {};
+        fillAcpiHeader(xsdt.header, "XSDT", sizeof(xsdt), 1);
+        xsdt.entries[0] = AcpiMcfgAddress;
+        setAcpiTableChecksum(xsdt);
+
+        AcpiRsdp rsdp {};
+        std::memcpy(rsdp.signature, "RSD PTR ", 8);
+        std::memcpy(rsdp.oemId, "TVMM  ", 6);
+        rsdp.revision = 2;
+        rsdp.length = sizeof(AcpiRsdp);
+        rsdp.xsdtAddress = AcpiXsdtAddress;
+        setRsdpChecksums(rsdp);
+
+        std::uint8_t* ram = memory.hostData();
+        std::memcpy(ram + AcpiRsdpAddress, &rsdp, sizeof(rsdp));
+        std::memcpy(ram + AcpiXsdtAddress, &xsdt, sizeof(xsdt));
+        std::memcpy(ram + AcpiMcfgAddress, &mcfg, sizeof(mcfg));
+    }
 } // namespace
 
 Machine::Machine(const MachineConfig& config)
@@ -89,12 +220,16 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& commandL
 
     image.loadInto(m_memory);
 
-    // Build the e820 memory map: low RAM, the legacy hole, then RAM up to the top
-    // (capped at 4GiB for now).
+    writeAcpiTables(m_memory);
+
+    // Build the e820 memory map: low RAM, the ACPI page, more low RAM, the legacy
+    // hole, then RAM up to the top (capped at 4GiB for now).
     const std::uint64_t ramTop = std::min<std::uint64_t>(m_memory.size(), FourGiB);
-    std::array<HvmMemmapTableEntry, 3> memmap {};
+    std::array<HvmMemmapTableEntry, 5> memmap {};
     std::uint32_t entries = 0;
-    memmap[entries++] = { 0, 0xa0000, static_cast<std::uint32_t>(MemmapType::Ram), 0 };
+    memmap[entries++] = { 0, AcpiRegionAddress, static_cast<std::uint32_t>(MemmapType::Ram), 0 };
+    memmap[entries++] = { AcpiRegionAddress, AcpiRegionSize, static_cast<std::uint32_t>(MemmapType::AcpiReclaimable), 0 };
+    memmap[entries++] = { AcpiRegionAddress + AcpiRegionSize, 0xa0000 - (AcpiRegionAddress + AcpiRegionSize), static_cast<std::uint32_t>(MemmapType::Ram), 0 };
     memmap[entries++] = { 0xa0000, OneMiB - 0xa0000, static_cast<std::uint32_t>(MemmapType::Reserved), 0 };
     if (ramTop > OneMiB)
         memmap[entries++] = { OneMiB, ramTop - OneMiB, static_cast<std::uint32_t>(MemmapType::Ram), 0 };
@@ -114,6 +249,7 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& commandL
     startInfo.magic = HvmStartMagic;
     startInfo.version = HvmStartInfoVersion;
     startInfo.cmdlinePaddr = cmdlineAddress;
+    startInfo.rsdpPaddr = AcpiRsdpAddress;
     startInfo.memmapPaddr = PvhMemmapAddress;
     startInfo.memmapEntries = entries;
     std::memcpy(ram + PvhStartInfoAddress, &startInfo, sizeof(startInfo));
