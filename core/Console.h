@@ -9,12 +9,12 @@
 
 namespace tinyvmm {
 
-// Base class for guest character consoles (the debug port, the 16550 UART and
-// the virtio-console). It owns the host-side byte streams so a device only has
-// to call write()/writeByte() to emit guest output, and overrides receive() to
-// consume host input. The host file descriptors, the input event loop, and the
-// terminal handling all live in core (ConsoleStream / ConsoleHost) — device
-// models never spawn threads or poll descriptors themselves.
+// Base class for guest character consoles (the debug port and the 16550 UART).
+// It owns the host-side byte streams so a device only has to call
+// write()/writeByte() to emit guest output, and overrides receive() to consume
+// host input. The host file descriptors, the input event loop, and the terminal
+// handling all live in core (ConsoleStream / ConsoleHost) — device models never
+// spawn threads or poll descriptors themselves.
 //
 // Output is fanned out to every bound stream. Input is only ever pulled from a
 // single readable stream and only for consoles that opted in (acceptsInput);
@@ -49,9 +49,9 @@ protected:
     }
 
     // Hands freshly read host bytes to the guest-facing model. The default is a
-    // no-op so write-only consoles need no boilerplate; readable consoles (UART,
-    // virtio-console) override it. Called on the ConsoleHost thread, so override
-    // implementations must guard any state shared with the vCPU thread.
+    // no-op so write-only consoles need no boilerplate; readable consoles
+    // override it. Called on the ConsoleHost thread, so override implementations
+    // must guard any state shared with the vCPU thread.
     virtual void receive(std::span<const std::uint8_t> bytes);
 
 private:

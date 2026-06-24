@@ -10,7 +10,6 @@
 #include "devices/debug/DebugExit.h"
 #include "devices/pci/PciHostBridge.h"
 #include "devices/virtio/VirtioBlk.h"
-#include "devices/virtio/VirtioConsole.h"
 
 #include <array>
 #include <cstdint>
@@ -53,7 +52,6 @@ constexpr std::array<std::uint8_t, 33> demoPayload {
 enum class ConsoleKind {
     Debug,
     Serial,
-    Virtio,
 };
 
 struct ConsoleSpec {
@@ -76,7 +74,6 @@ struct ConsoleTargets {
 struct ResolvedConsoles {
     ConsoleTargets debug;
     ConsoleTargets serial;
-    ConsoleTargets virtio;
 };
 
 void printUsage(std::string_view program)
@@ -85,7 +82,7 @@ void printUsage(std::string_view program)
     logInfo("  --kernel <pvh-elf>        PVH direct-boot a kernel/firmware (e.g. CloudHv OVMF)");
     logInfo("  --initrd <path>           initramfs to hand the PVH kernel as a boot module");
     logInfo("  --disk <image>            attach a raw disk image as a virtio-blk device");
-    logInfo("  --console <kind>[,file=path]  enable debug, serial, or virtio console output");
+    logInfo("  --console <kind>[,file=path]  enable debug or serial console output");
     logInfo("  --firmware/--bios <path>  boot a legacy firmware image from the reset vector");
     logInfo("  --cmdline <args>          kernel command line passed via PVH boot info");
     logInfo("  with no kernel/firmware/image, a built-in demo payload is executed");
@@ -97,8 +94,6 @@ ConsoleKind parseConsoleKind(std::string_view value)
         return ConsoleKind::Debug;
     if (value == "serial")
         return ConsoleKind::Serial;
-    if (value == "virtio")
-        return ConsoleKind::Virtio;
     throw std::invalid_argument("unknown console kind '" + std::string(value) + "'");
 }
 
@@ -137,8 +132,6 @@ ConsoleTargets& targetFor(ResolvedConsoles& consoles, ConsoleKind kind)
         return consoles.debug;
     case ConsoleKind::Serial:
         return consoles.serial;
-    case ConsoleKind::Virtio:
-        return consoles.virtio;
     }
     throw std::invalid_argument("invalid console kind");
 }
@@ -191,7 +184,6 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
 
     Uart16550 serialConsole(machine.legacyInterruptController());
     std::optional<DebugConsole> firmwareDebug;
-    std::optional<VirtioConsole> virtioConsole;
     DebugExit debugExit;
     AcpiPm acpiPm;
     Cmos cmos(config.memorySizeBytes);
@@ -221,13 +213,6 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
         disk.emplace(diskPath, machine.guestRam(), machine.msiController());
         pciHostBridge.addDevice(0, 1, 0, *disk);
     }
-    if (consoles.virtio.enabled) {
-        virtioConsole.emplace(machine.guestRam(), machine.msiController());
-        bindConsoleStreams(*virtioConsole, registry, consoles.virtio);
-        pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
-        machine.attachConsole(*virtioConsole);
-    }
-
     logInfo("PVH-booting kernel on the {} backend with {} MiB of RAM",
         machine.hypervisorName(), config.memorySizeBytes >> 20);
     machine.run();
@@ -248,7 +233,6 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
 
     Uart16550 serialConsole(machine.legacyInterruptController());
     std::optional<DebugConsole> firmwareDebug;
-    std::optional<VirtioConsole> virtioConsole;
     Cmos cmos(config.memorySizeBytes);
     AcpiPm acpiPm;
     PciHostBridge pciHostBridge;
@@ -270,13 +254,6 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
-    if (consoles.virtio.enabled) {
-        virtioConsole.emplace(machine.guestRam(), machine.msiController());
-        bindConsoleStreams(*virtioConsole, registry, consoles.virtio);
-        pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
-        machine.attachConsole(*virtioConsole);
-    }
-
     logInfo("booting firmware on the {} backend with {} MiB of RAM",
         machine.hypervisorName(), config.memorySizeBytes >> 20);
     machine.run();
@@ -294,9 +271,6 @@ int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
 
     std::optional<DebugConsole> debugConsole;
     Uart16550 serialConsole(machine.legacyInterruptController());
-    std::optional<VirtioConsole> virtioConsole;
-    PciHostBridge pciHostBridge;
-    PciEcamWindow pciEcamWindow(pciHostBridge);
 
     if (consoles.debug.enabled) {
         debugConsole.emplace(DebugConsole::Mode::Bochs);
@@ -309,16 +283,6 @@ int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
         bindConsoleStreams(serialConsole, registry, consoles.serial);
         machine.attachConsole(serialConsole);
     }
-    if (consoles.virtio.enabled) {
-        machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
-        machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
-        machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
-        virtioConsole.emplace(machine.guestRam(), machine.msiController());
-        bindConsoleStreams(*virtioConsole, registry, consoles.virtio);
-        pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
-        machine.attachConsole(*virtioConsole);
-    }
-
     machine.loadImage(std::span<const std::uint8_t>(demoPayload), 0);
 
     logInfo("booting guest on the {} backend with {} MiB of RAM",

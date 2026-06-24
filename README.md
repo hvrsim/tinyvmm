@@ -11,7 +11,7 @@ deliberately minimal, chipset-free substrate:
 
 - **PVH direct boot** (Xen `hvm_start_info`) — no `fw_cfg`, no legacy BIOS. The
   VMM loads a PVH ELF, builds an e820 map, and enters 32-bit protected mode.
-- **virtio-blk** and **virtio-console** over modern virtio-pci with **MSI-X**
+- **virtio-blk** over modern virtio-pci with **MSI-X**
   interrupts (injected through KVM), PCI config via legacy I/O ports and **ECAM**,
   a **16550 serial** console, an in-kernel KVM interrupt controller, and a
   debug-exit device. The virtqueues support both the **split** and **packed**
@@ -40,8 +40,8 @@ smallest smoke tests. The **WHPX** (Windows) backend is scaffolded.
   `PciDevice`/`PciConfigSpace`, the `Console`/`ConsoleStream`/`ConsoleHost`
   console abstraction, the PVH boot protocol and ELF loader).
 - `devices/` — device emulation: `char/Uart16550`/`DebugConsole`/`Cmos`,
-  `pci/PciHostBridge`, `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`/
-  `VirtioConsole`, `debug/DebugExit`.
+  `pci/PciHostBridge`, `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`,
+  `debug/DebugExit`.
 - `platform/` — OS-specific backends (`kvm/`, `whpx/`, `null/`) selected at
   configure time, plus the backend factory.
 - `scripts/` — helpers to generate bootable test artifacts.
@@ -79,7 +79,7 @@ Console output is selectable and repeatable:
 
 ```sh
 ./build/tinyvmm --kernel hypervisor-fw --console serial
-./build/tinyvmm --kernel hypervisor-fw --console debug,file=debug.log --console virtio
+./build/tinyvmm --kernel hypervisor-fw --console debug,file=debug.log --console serial,file=serial.log
 ```
 
 Or PVH-boot a tiny serial stub directly, with no firmware or disk:
