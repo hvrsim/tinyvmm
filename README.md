@@ -11,9 +11,9 @@ deliberately minimal, chipset-free substrate:
 
 - **PVH direct boot** (Xen `hvm_start_info`) — no `fw_cfg`, no legacy BIOS. The
   VMM loads a PVH ELF, builds an e820 map, and enters 32-bit protected mode.
-- **virtio-blk** over modern virtio-pci, PCI config via legacy I/O ports and
-  **ECAM**, a **16550 serial** console, an in-kernel KVM interrupt controller,
-  and a debug-exit device.
+- **virtio-blk** and **virtio-console** over modern virtio-pci, PCI config via
+  legacy I/O ports and **ECAM**, a **16550 serial** console, an in-kernel KVM
+  interrupt controller, and a debug-exit device.
 
 End to end, it runs cloud-hypervisor's **rust-hypervisor-firmware**, which
 enumerates the virtio-blk disk, parses the **GPT**, mounts the **FAT** EFI System
@@ -35,9 +35,9 @@ smallest smoke tests. The **WHPX** (Windows) backend is scaffolded.
 - `core/` — hypervisor model and interfaces (`Machine`, `Hypervisor`, `Vcpu`,
   `GuestMemory`, `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`,
   `PciDevice`/`PciConfigSpace`, the PVH boot protocol and ELF loader).
-- `devices/` — device emulation: `serial/Uart16550`, `pci/PciHostBridge`,
-  `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`, `rtc/Cmos`,
-  `tty/DebugConsole`, `debug/DebugExit`.
+- `devices/` — device emulation: `console/ConsoleOutput`, `serial/Uart16550`,
+  `pci/PciHostBridge`, `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`/
+  `VirtioConsole`, `rtc/Cmos`, `tty/DebugConsole`, `debug/DebugExit`.
 - `platform/` — OS-specific backends (`kvm/`, `whpx/`, `null/`) selected at
   configure time, plus the backend factory.
 - `scripts/` — helpers to generate bootable test artifacts.
@@ -69,6 +69,13 @@ curl -L -o hypervisor-fw \
   https://github.com/cloud-hypervisor/rust-hypervisor-firmware/releases/download/0.5.0/hypervisor-fw
 
 ./build/tinyvmm --kernel hypervisor-fw --disk boot.img   # prints "EFI OK" over serial
+```
+
+Console output is selectable and repeatable:
+
+```sh
+./build/tinyvmm --kernel hypervisor-fw --console serial
+./build/tinyvmm --kernel hypervisor-fw --console debug,file=debug.log --console virtio
 ```
 
 Or PVH-boot a tiny serial stub directly, with no firmware or disk:

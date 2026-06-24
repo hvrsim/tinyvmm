@@ -1,20 +1,26 @@
 #include "core/Logging.h"
 #include "core/Machine.h"
+#include "devices/console/ConsoleOutput.h"
 #include "devices/debug/DebugExit.h"
 #include "devices/pci/PciHostBridge.h"
 #include "devices/rtc/Cmos.h"
 #include "devices/serial/Uart16550.h"
 #include "devices/tty/DebugConsole.h"
 #include "devices/virtio/VirtioBlk.h"
+#include "devices/virtio/VirtioConsole.h"
 
 #include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <initializer_list>
 #include <optional>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -39,31 +45,154 @@ constexpr std::array<std::uint8_t, 33> demoPayload {
     0xf4, // hlt
 };
 
+enum class ConsoleKind {
+    Debug,
+    Serial,
+    Virtio,
+};
+
+struct ConsoleSpec {
+    ConsoleKind kind;
+    std::string filePath;
+};
+
+struct ConsoleConfig {
+    std::vector<ConsoleSpec> specs;
+};
+
+struct ConsoleSet {
+    ConsoleOutputRegistry registry;
+    ConsoleOutput debug;
+    ConsoleOutput serial;
+    ConsoleOutput virtio;
+    bool debugEnabled { false };
+    bool serialEnabled { false };
+    bool virtioEnabled { false };
+};
+
 void printUsage(std::string_view program)
 {
-    logInfo("usage: {} [--kernel <pvh-elf>] [--firmware <path>] [--memory <MiB>] [--cmdline <args>] [--help]", program);
+    logInfo("usage: {} [--kernel <pvh-elf>] [--firmware <path>] [--memory <MiB>] [--cmdline <args>] [--console <kind>[,file=<path>]] [--help]", program);
     logInfo("  --kernel <pvh-elf>        PVH direct-boot a kernel/firmware (e.g. CloudHv OVMF)");
     logInfo("  --disk <image>            attach a raw disk image as a virtio-blk device");
+    logInfo("  --console <kind>[,file=path]  enable debug, serial, or virtio console output");
     logInfo("  --firmware/--bios <path>  boot a legacy firmware image from the reset vector");
     logInfo("  --cmdline <args>          kernel command line passed via PVH boot info");
     logInfo("  with no kernel/firmware/image, a built-in demo payload is executed");
 }
 
+ConsoleKind parseConsoleKind(std::string_view value)
+{
+    if (value == "debug")
+        return ConsoleKind::Debug;
+    if (value == "serial")
+        return ConsoleKind::Serial;
+    if (value == "virtio")
+        return ConsoleKind::Virtio;
+    throw std::invalid_argument("unknown console kind '" + std::string(value) + "'");
+}
+
+ConsoleSpec parseConsoleSpec(std::string_view value)
+{
+    const std::size_t comma = value.find(',');
+    const std::string_view kind = value.substr(0, comma);
+    if (kind.empty())
+        throw std::invalid_argument("--console requires a kind");
+
+    ConsoleSpec spec {
+        .kind = parseConsoleKind(kind),
+        .filePath = {},
+    };
+
+    if (comma == std::string_view::npos)
+        return spec;
+
+    const std::string_view option = value.substr(comma + 1);
+    constexpr std::string_view FilePrefix = "file=";
+    if (!option.starts_with(FilePrefix) || option.find(',', FilePrefix.size()) != std::string_view::npos)
+        throw std::invalid_argument("--console supports only one optional file=<path> parameter");
+
+    const std::string_view path = option.substr(FilePrefix.size());
+    if (path.empty())
+        throw std::invalid_argument("--console file path must not be empty");
+
+    spec.filePath = path;
+    return spec;
+}
+
+ConsoleOutput& outputFor(ConsoleSet& consoles, ConsoleKind kind)
+{
+    switch (kind) {
+    case ConsoleKind::Debug:
+        return consoles.debug;
+    case ConsoleKind::Serial:
+        return consoles.serial;
+    case ConsoleKind::Virtio:
+        return consoles.virtio;
+    }
+    throw std::invalid_argument("invalid console kind");
+}
+
+bool& enabledFor(ConsoleSet& consoles, ConsoleKind kind)
+{
+    switch (kind) {
+    case ConsoleKind::Debug:
+        return consoles.debugEnabled;
+    case ConsoleKind::Serial:
+        return consoles.serialEnabled;
+    case ConsoleKind::Virtio:
+        return consoles.virtioEnabled;
+    }
+    throw std::invalid_argument("invalid console kind");
+}
+
+void addConsoleTarget(ConsoleSet& consoles, const ConsoleSpec& spec)
+{
+    ConsoleOutput& output = outputFor(consoles, spec.kind);
+    if (spec.filePath.empty())
+        output.addTarget(consoles.registry.stdoutTarget());
+    else
+        output.addTarget(consoles.registry.fileTarget(spec.filePath));
+    enabledFor(consoles, spec.kind) = true;
+}
+
+void configureConsoles(ConsoleSet& consoles, const ConsoleConfig& config, std::initializer_list<ConsoleKind> defaultKinds)
+{
+    if (config.specs.empty()) {
+        for (ConsoleKind kind : defaultKinds)
+            addConsoleTarget(consoles, { .kind = kind, .filePath = {} });
+        return;
+    }
+
+    for (const ConsoleSpec& spec : config.specs)
+        addConsoleTarget(consoles, spec);
+}
+
 // Direct-boots a PVH kernel or firmware (CloudHv OVMF, a PVH Linux kernel, ...).
 // No fw_cfg: the VMM hands the guest an hvm_start_info struct via %ebx. The COM1
 // serial console and the 0x402 debug port are routed to stdout.
-int runKernel(MachineConfig config, const std::string& diskPath)
+int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleConfig& consoleConfig)
 {
     Machine machine(config);
 
-    Uart16550 serialConsole;
-    DebugConsole firmwareDebug(stdout);
+    ConsoleSet consoles;
+    configureConsoles(consoles, consoleConfig, { ConsoleKind::Serial, ConsoleKind::Debug });
+
+    std::optional<Uart16550> serialConsole;
+    std::optional<DebugConsole> firmwareDebug;
+    std::optional<VirtioConsole> virtioConsole;
     DebugExit debugExit;
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
-    machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
-    machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, firmwareDebug);
+    if (consoles.serialEnabled) {
+        serialConsole.emplace(consoles.serial);
+        machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
+    }
+    if (consoles.debugEnabled) {
+        firmwareDebug.emplace(consoles.debug, DebugConsole::Mode::QemuDebugcon);
+        machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, *firmwareDebug);
+    }
     machine.addIoDevice(DebugExit::Port, DebugExit::Port, debugExit);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
@@ -73,6 +202,10 @@ int runKernel(MachineConfig config, const std::string& diskPath)
     if (!diskPath.empty()) {
         disk.emplace(diskPath, machine.guestRam());
         pciHostBridge.addDevice(0, 1, 0, *disk);
+    }
+    if (consoles.virtioEnabled) {
+        virtioConsole.emplace(consoles.virtio, machine.guestRam());
+        pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
     }
 
     logInfo("PVH-booting kernel on the {} backend with {} MiB of RAM",
@@ -86,22 +219,36 @@ int runKernel(MachineConfig config, const std::string& diskPath)
 // reset vector with an in-kernel interrupt controller. Both its serial console
 // (COM1, 0x3F8) and its debug port (0x402) are routed to stdout so the firmware
 // banner is visible; hypervisor logs stay on stderr.
-int runFirmware(MachineConfig config)
+int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
 {
     Machine machine(config);
 
-    Uart16550 serialConsole; // COM1 -> stdout (the console over serial).
-    DebugConsole firmwareDebug(stdout); // SeaBIOS/OVMF 0x402 debug port -> stdout.
+    ConsoleSet consoles;
+    configureConsoles(consoles, consoleConfig, { ConsoleKind::Serial, ConsoleKind::Debug });
+
+    std::optional<Uart16550> serialConsole;
+    std::optional<DebugConsole> firmwareDebug;
+    std::optional<VirtioConsole> virtioConsole;
     Cmos cmos(config.memorySizeBytes);
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
-    machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
-    machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, firmwareDebug);
+    if (consoles.serialEnabled) {
+        serialConsole.emplace(consoles.serial);
+        machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
+    }
+    if (consoles.debugEnabled) {
+        firmwareDebug.emplace(consoles.debug, DebugConsole::Mode::QemuDebugcon);
+        machine.addIoDevice(DebugConsole::OvmfDebugPort, DebugConsole::OvmfDebugPort, *firmwareDebug);
+    }
     machine.addIoDevice(Cmos::IndexPort, Cmos::DataPort, cmos);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
+    if (consoles.virtioEnabled) {
+        virtioConsole.emplace(consoles.virtio, machine.guestRam());
+        pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
+    }
 
     logInfo("booting firmware on the {} backend with {} MiB of RAM",
         machine.hypervisorName(), config.memorySizeBytes >> 20);
@@ -111,12 +258,34 @@ int runFirmware(MachineConfig config)
 }
 
 // Boots the built-in real-mode demo payload over the 0xE9 debug console.
-int runDemo(MachineConfig config)
+int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
 {
     Machine machine(config);
 
-    DebugConsole debugConsole;
-    machine.addIoDevice(DebugConsole::Port, DebugConsole::Port, debugConsole);
+    ConsoleSet consoles;
+    configureConsoles(consoles, consoleConfig, { ConsoleKind::Debug });
+
+    std::optional<DebugConsole> debugConsole;
+    std::optional<Uart16550> serialConsole;
+    std::optional<VirtioConsole> virtioConsole;
+    PciHostBridge pciHostBridge;
+    PciEcamWindow pciEcamWindow(pciHostBridge);
+
+    if (consoles.debugEnabled) {
+        debugConsole.emplace(consoles.debug, DebugConsole::Mode::Bochs);
+        machine.addIoDevice(DebugConsole::Port, DebugConsole::Port, *debugConsole);
+    }
+    if (consoles.serialEnabled) {
+        serialConsole.emplace(consoles.serial);
+        machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, *serialConsole);
+    }
+    if (consoles.virtioEnabled) {
+        machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
+        machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
+        machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
+        virtioConsole.emplace(consoles.virtio, machine.guestRam());
+        pciHostBridge.addDevice(0, 2, 0, *virtioConsole);
+    }
 
     machine.loadImage(std::span<const std::uint8_t>(demoPayload), 0);
 
@@ -131,51 +300,56 @@ int runDemo(MachineConfig config)
 
 int main(int argc, char** argv)
 {
-    std::string_view program = argc > 0 ? argv[0] : "tinyvmm";
-    std::span<char*> arguments(argv, static_cast<std::size_t>(argc));
-
-    MachineConfig config;
-    std::string diskPath;
-    bool memorySpecified = false;
-    for (std::size_t i = 1; i < arguments.size(); ++i) {
-        std::string_view argument = arguments[i];
-        if (argument == "--memory" && i + 1 < arguments.size()) {
-            config.memorySizeBytes = std::strtoull(arguments[++i], nullptr, 10) * 1024 * 1024;
-            memorySpecified = true;
-        } else if (argument == "--kernel" && i + 1 < arguments.size()) {
-            config.kernelPath = arguments[++i];
-        } else if (argument == "--disk" && i + 1 < arguments.size()) {
-            diskPath = arguments[++i];
-        } else if (argument == "--cmdline" && i + 1 < arguments.size()) {
-            config.commandLine = arguments[++i];
-        } else if ((argument == "--firmware" || argument == "--bios") && i + 1 < arguments.size()) {
-            config.firmwarePath = arguments[++i];
-        } else if (argument == "--help") {
-            printUsage(program);
-            return EXIT_SUCCESS;
-        } else {
-            logWarning("ignoring unknown argument '{}'", argument);
-        }
-    }
-
-    const bool kernelMode = !config.kernelPath.empty();
-    const bool firmwareMode = !kernelMode && !config.firmwarePath.empty();
-    if (kernelMode) {
-        config.enableInterruptController = true;
-        config.bootMode = CpuBootMode::Pvh32;
-        if (!memorySpecified)
-            config.memorySizeBytes = 256ull * 1024 * 1024;
-    } else if (firmwareMode) {
-        config.enableInterruptController = true;
-        config.bootMode = CpuBootMode::ResetVector;
-        if (!memorySpecified)
-            config.memorySizeBytes = 256ull * 1024 * 1024;
-    }
-
     try {
+        std::string_view program = argc > 0 ? argv[0] : "tinyvmm";
+        std::span<char*> arguments(argv, static_cast<std::size_t>(argc));
+
+        MachineConfig config;
+        ConsoleConfig consoleConfig;
+        std::string diskPath;
+        bool memorySpecified = false;
+        for (std::size_t i = 1; i < arguments.size(); ++i) {
+            std::string_view argument = arguments[i];
+            if (argument == "--memory" && i + 1 < arguments.size()) {
+                config.memorySizeBytes = std::strtoull(arguments[++i], nullptr, 10) * 1024 * 1024;
+                memorySpecified = true;
+            } else if (argument == "--kernel" && i + 1 < arguments.size()) {
+                config.kernelPath = arguments[++i];
+            } else if (argument == "--disk" && i + 1 < arguments.size()) {
+                diskPath = arguments[++i];
+            } else if (argument == "--console") {
+                if (i + 1 >= arguments.size())
+                    throw std::invalid_argument("--console requires a value");
+                consoleConfig.specs.push_back(parseConsoleSpec(arguments[++i]));
+            } else if (argument == "--cmdline" && i + 1 < arguments.size()) {
+                config.commandLine = arguments[++i];
+            } else if ((argument == "--firmware" || argument == "--bios") && i + 1 < arguments.size()) {
+                config.firmwarePath = arguments[++i];
+            } else if (argument == "--help") {
+                printUsage(program);
+                return EXIT_SUCCESS;
+            } else {
+                logWarning("ignoring unknown argument '{}'", argument);
+            }
+        }
+
+        const bool kernelMode = !config.kernelPath.empty();
+        const bool firmwareMode = !kernelMode && !config.firmwarePath.empty();
+        if (kernelMode) {
+            config.enableInterruptController = true;
+            config.bootMode = CpuBootMode::Pvh32;
+            if (!memorySpecified)
+                config.memorySizeBytes = 256ull * 1024 * 1024;
+        } else if (firmwareMode) {
+            config.enableInterruptController = true;
+            config.bootMode = CpuBootMode::ResetVector;
+            if (!memorySpecified)
+                config.memorySizeBytes = 256ull * 1024 * 1024;
+        }
+
         if (kernelMode)
-            return runKernel(std::move(config), diskPath);
-        return firmwareMode ? runFirmware(std::move(config)) : runDemo(std::move(config));
+            return runKernel(std::move(config), diskPath, consoleConfig);
+        return firmwareMode ? runFirmware(std::move(config), consoleConfig) : runDemo(std::move(config), consoleConfig);
     } catch (const std::exception& error) {
         logError("fatal: {}", error.what());
         return EXIT_FAILURE;

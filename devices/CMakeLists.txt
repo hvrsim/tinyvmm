@@ -1,4 +1,5 @@
 target_sources(tinyvmm PRIVATE
+    console/ConsoleOutput.cpp
     tty/DebugConsole.cpp
     serial/Uart16550.cpp
     rtc/Cmos.cpp
@@ -6,4 +7,5 @@ target_sources(tinyvmm PRIVATE
     debug/DebugExit.cpp
     virtio/VirtQueue.cpp
     virtio/VirtioPciDevice.cpp
+    virtio/VirtioConsole.cpp
     virtio/VirtioBlk.cpp)
