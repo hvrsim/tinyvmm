@@ -30,27 +30,6 @@ namespace {
 
 using namespace tinyvmm;
 
-// 16-bit real-mode payload executed at guest physical address 0 when no kernel
-// image is supplied. For each character it loads AL and writes it to the 0xE9
-// debug console, then halts. This exercises the full
-// memory -> vCPU -> I/O-exit -> device -> halt path end to end.
-//
-//   mov al, <ch> ; out 0xe9, al   (repeated for "tinyvmm\n")
-//   hlt
-// clang-format off
-constexpr std::array<std::uint8_t, 33> demoPayload {
-    0xb0, 0x74, 0xe6, 0xe9, // 't'
-    0xb0, 0x69, 0xe6, 0xe9, // 'i'
-    0xb0, 0x6e, 0xe6, 0xe9, // 'n'
-    0xb0, 0x79, 0xe6, 0xe9, // 'y'
-    0xb0, 0x76, 0xe6, 0xe9, // 'v'
-    0xb0, 0x6d, 0xe6, 0xe9, // 'm'
-    0xb0, 0x6d, 0xe6, 0xe9, // 'm'
-    0xb0, 0x0a, 0xe6, 0xe9, // '\n'
-    0xf4, // hlt
-};
-// clang-format on
-
 enum class ConsoleKind {
     Debug,
     Serial,
@@ -94,7 +73,6 @@ void printUsage(std::string_view program)
     logInfo("  --console <kind>[,file=path]  enable debug or serial console output");
     logInfo("  --firmware/--bios <path>  boot a legacy firmware image from the reset vector");
     logInfo("  --cmdline <args>          kernel command line passed via PVH boot info");
-    logInfo("  with no kernel/firmware/image, a built-in demo payload is executed");
 }
 
 ConsoleKind parseConsoleKind(std::string_view value)
@@ -339,37 +317,6 @@ int runFirmware(MachineConfig config, const NetworkConfig& networkConfig, const 
     return EXIT_SUCCESS;
 }
 
-// Boots the built-in real-mode demo payload over the 0xE9 debug console.
-int runDemo(MachineConfig config, const ConsoleConfig& consoleConfig)
-{
-    Machine machine(config);
-
-    ConsoleStreamRegistry registry;
-    const ResolvedConsoles consoles = resolveConsoles(consoleConfig, { ConsoleKind::Debug });
-
-    std::optional<DebugConsole> debugConsole;
-    Uart16550 serialConsole(machine.legacyInterruptController());
-
-    if (consoles.debug.enabled) {
-        debugConsole.emplace(DebugConsole::Mode::Bochs);
-        bindConsoleStreams(*debugConsole, registry, consoles.debug);
-        machine.addIoDevice(DebugConsole::Port, DebugConsole::Port, *debugConsole);
-        machine.attachConsole(*debugConsole);
-    }
-    machine.addIoDevice(Uart16550::Com1Base, Uart16550::Com1Base + Uart16550::PortCount - 1, serialConsole);
-    if (consoles.serial.enabled) {
-        bindConsoleStreams(serialConsole, registry, consoles.serial);
-        machine.attachConsole(serialConsole);
-    }
-    machine.loadImage(std::span<const std::uint8_t>(demoPayload), 0);
-
-    logInfo("booting guest on the {} backend with {} MiB of RAM",
-        machine.hypervisorName(), config.memorySizeBytes >> 20);
-    machine.run();
-    logInfo("guest halted cleanly");
-    return EXIT_SUCCESS;
-}
-
 } // namespace
 
 int main(int argc, char** argv)
@@ -428,7 +375,10 @@ int main(int argc, char** argv)
 
         if (kernelMode)
             return runKernel(std::move(config), diskPath, networkConfig, consoleConfig);
-        return firmwareMode ? runFirmware(std::move(config), networkConfig, consoleConfig) : runDemo(std::move(config), consoleConfig);
+        if (firmwareMode)
+            return runFirmware(std::move(config), networkConfig, consoleConfig);
+        printUsage(program);
+        return EXIT_FAILURE;
     } catch (const std::exception& error) {
         logError("fatal: {}", error.what());
         return EXIT_FAILURE;

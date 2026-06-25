@@ -6,7 +6,7 @@ namespace tinyvmm {
 
 // Selects the initial architectural state a vCPU starts in.
 enum class CpuBootMode {
-    FlatRealMode, // Real mode starting at guest physical address 0 (demo payload).
+    FlatRealMode, // Real mode starting at guest physical address 0.
     ResetVector, // Architectural reset state starting at 0xFFFFFFF0 (firmware).
     Pvh32, // 32-bit protected mode at a PVH entry point (direct kernel/firmware boot).
 };

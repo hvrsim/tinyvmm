@@ -30,8 +30,8 @@ Partition, loads `\EFI\BOOT\BOOTX64.EFI`, and executes it — printing over seri
 EFI OK
 ```
 
-A built-in real-mode demo (`./tinyvmm`) and a PVH serial stub remain as the
-smallest smoke tests. The **WHPX** (Windows) backend is scaffolded.
+A PVH serial stub remains as the smallest smoke test. The **WHPX** (Windows)
+backend is scaffolded.
 
 ## Layout
 
@@ -51,8 +51,7 @@ smallest smoke tests. The **WHPX** (Windows) backend is scaffolded.
 ```sh
 cmake -S . -B build
 cmake --build build -j
-./build/tinyvmm                # prints "tinyvmm" and exits
-./build/tinyvmm --memory 128   # 128 MiB of guest RAM
+./build/tinyvmm --help
 ```
 
 Requirements: a C++20 compiler (tested with g++ 15) and CMake >= 3.20. The KVM

@@ -45,8 +45,7 @@ Architectural rules:
 ```sh
 cmake -S . -B build           # configure (Ninja or Make, your choice)
 cmake --build build -j        # build the single `tinyvmm` executable
-./build/tinyvmm               # runs a built-in demo payload, prints "tinyvmm"
-./build/tinyvmm --memory 128  # 128 MiB of guest RAM
+./build/tinyvmm --help        # prints command-line usage
 ```
 
 - Requires a C++20 compiler (tested with g++ 15) and CMake >= 3.20.
@@ -153,5 +152,5 @@ platform/kvm: dispatch trapped port I/O to the device bus
 
 - Builds clean with `-Wall -Wextra -Wpedantic` (MSVC: `/W4`), zero warnings.
 - `clang-format` produces no diff.
-- New behavior is exercised (the demo payload boot path must still work on KVM).
+- New behavior is exercised (the PVH serial stub or Linux boot path must still work on KVM).
 - No `core/` -> `devices/` or `core/` -> `platform/` dependency was introduced.
