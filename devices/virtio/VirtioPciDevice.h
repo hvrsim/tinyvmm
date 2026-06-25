@@ -6,6 +6,7 @@
 #include "devices/virtio/VirtQueue.h"
 
 #include <cstdint>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -47,11 +48,13 @@ protected:
 
     [[nodiscard]] std::uint64_t driverFeatures() const { return m_driverFeatures; }
     [[nodiscard]] VirtQueue& queue(std::uint16_t index) { return m_queues[index]; }
+    [[nodiscard]] std::recursive_mutex& transportMutex() const { return m_transportMutex; }
     void raiseQueueInterrupt(std::uint16_t queueIndex);
 
     [[nodiscard]] virtual std::uint64_t deviceConfigRead(std::uint64_t offset, std::uint8_t size) const = 0;
     virtual void deviceConfigWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value);
     virtual void resetDevice();
+    virtual void resetQueue(std::uint16_t queueIndex);
     virtual void processQueue(std::uint16_t queueIndex, VirtQueue& queue) = 0;
 
 private:
@@ -80,6 +83,7 @@ private:
     PciConfigSpace m_configSpace;
     std::vector<VirtQueue> m_queues;
     MsiController* m_msi { nullptr };
+    mutable std::recursive_mutex m_transportMutex;
     std::vector<std::uint8_t> m_msixTable;
     std::vector<std::uint8_t> m_msixPba;
     std::vector<std::uint16_t> m_queueVectors;

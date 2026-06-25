@@ -11,7 +11,7 @@ deliberately minimal, chipset-free substrate:
 
 - **PVH direct boot** (Xen `hvm_start_info`) — no `fw_cfg`, no legacy BIOS. The
   VMM loads a PVH ELF, builds an e820 map, and enters 32-bit protected mode.
-- **virtio-blk** over modern virtio-pci with **MSI-X**
+- **virtio-blk** and **virtio-net** over modern virtio-pci with **MSI-X**
   interrupts (injected through KVM), PCI config via legacy I/O ports and **ECAM**,
   a **16550 serial** console, an in-kernel KVM interrupt controller, and a
   debug-exit device. The virtqueues support both the **split** and **packed**
@@ -41,7 +41,7 @@ smallest smoke tests. The **WHPX** (Windows) backend is scaffolded.
   console abstraction, the PVH boot protocol and ELF loader).
 - `devices/` — device emulation: `char/Uart16550`/`DebugConsole`/`Cmos`,
   `pci/PciHostBridge`, `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`,
-  `debug/DebugExit`.
+  `VirtioNet`, `debug/DebugExit`.
 - `platform/` — OS-specific backends (`kvm/`, `whpx/`, `null/`) selected at
   configure time, plus the backend factory.
 - `scripts/` — helpers to generate bootable test artifacts.
@@ -97,7 +97,7 @@ an optional initramfs handed to it as a PVH boot module via `--initrd`:
 
 ```sh
 ./build/tinyvmm --kernel vmlinux --initrd initramfs.img --disk rootfs.img \
-  --console serial --memory 1024 \
+  --console serial --memory 1024 --net tap=tap0 \
   --cmdline "console=ttyS0,115200n8 root=/dev/vda2 rootfstype=ext4"
 ```
 
@@ -106,6 +106,11 @@ the kernel), following QEMU's `x86_load_linux` placement. The kernel finds it
 through the `hvm_start_info` module list. Virtqueue completions are signalled
 with **MSI-X** interrupts, so a stock Linux kernel boots all the way to a serial
 login prompt.
+
+`--net tap=<ifname>[,mac=<addr>]` attaches a virtio-net PCI function to an
+existing Linux TAP interface. The TAP file descriptor uses `IFF_VNET_HDR` and
+checksum/TSO offloads so negotiated virtio-net offload headers are passed through
+instead of copied or fixed up in userspace.
 
 ## Contributing
 

@@ -95,11 +95,13 @@ VirtioPciDevice::VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<
 
 std::uint32_t VirtioPciDevice::configRead(std::uint16_t offset, std::uint8_t size)
 {
+    std::lock_guard lock(m_transportMutex);
     return m_configSpace.read(offset, size);
 }
 
 void VirtioPciDevice::configWrite(std::uint16_t offset, std::uint8_t size, std::uint32_t value)
 {
+    std::lock_guard lock(m_transportMutex);
     const bool wasFunctionMasked = m_configSpace.msixFunctionMasked();
     m_configSpace.write(offset, size, value);
 
@@ -113,6 +115,7 @@ void VirtioPciDevice::configWrite(std::uint16_t offset, std::uint8_t size, std::
 
 std::uint64_t VirtioPciDevice::mmioRead(std::uint64_t offset, std::uint8_t size)
 {
+    std::lock_guard lock(m_transportMutex);
     if (offset < NotifyOffset)
         return commonRead(offset - CommonCfgOffset, size);
     if (offset >= IsrOffset && offset < DeviceCfgOffset) {
@@ -131,6 +134,7 @@ std::uint64_t VirtioPciDevice::mmioRead(std::uint64_t offset, std::uint8_t size)
 
 void VirtioPciDevice::mmioWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value)
 {
+    std::lock_guard lock(m_transportMutex);
     if (offset < NotifyOffset) {
         commonWrite(offset - CommonCfgOffset, size, value);
         return;
@@ -161,6 +165,10 @@ void VirtioPciDevice::deviceConfigWrite(std::uint64_t, std::uint8_t, std::uint64
 }
 
 void VirtioPciDevice::resetDevice()
+{
+}
+
+void VirtioPciDevice::resetQueue(std::uint16_t)
 {
 }
 
@@ -282,8 +290,10 @@ void VirtioPciDevice::commonWrite(std::uint64_t offset, std::uint8_t size, std::
     case QueueReset:
         // VIRTIO_F_RING_RESET: writing 1 resets just this queue. The driver then
         // reprograms and re-enables it.
-        if (queue && (value & 1) != 0)
+        if (queue && (value & 1) != 0) {
             queue->reset();
+            resetQueue(m_queueSelect);
+        }
         break;
     case QueueDesc:
         if (queue)

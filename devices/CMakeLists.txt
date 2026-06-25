@@ -7,4 +7,5 @@ target_sources(tinyvmm PRIVATE
     debug/DebugExit.cpp
     virtio/VirtQueue.cpp
     virtio/VirtioPciDevice.cpp
-    virtio/VirtioBlk.cpp)
+    virtio/VirtioBlk.cpp
+    virtio/VirtioNet.cpp)

@@ -1,4 +1,6 @@
-target_sources(tinyvmm PRIVATE Backend.cpp)
+target_sources(tinyvmm PRIVATE
+    Backend.cpp
+    NetworkBackend.cpp)
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(tinyvmm PRIVATE

@@ -3,6 +3,7 @@
 #include "core/ConsoleStream.h"
 #include "core/Logging.h"
 #include "core/Machine.h"
+#include "core/NetworkBackend.h"
 #include "devices/acpi/AcpiPm.h"
 #include "devices/char/Cmos.h"
 #include "devices/char/DebugConsole.h"
@@ -10,6 +11,7 @@
 #include "devices/debug/DebugExit.h"
 #include "devices/pci/PciHostBridge.h"
 #include "devices/virtio/VirtioBlk.h"
+#include "devices/virtio/VirtioNet.h"
 
 #include <array>
 #include <cstdint>
@@ -63,6 +65,12 @@ struct ConsoleConfig {
     std::vector<ConsoleSpec> specs;
 };
 
+struct NetworkConfig {
+    bool enabled { false };
+    std::string tapName;
+    std::array<std::uint8_t, 6> mac { VirtioNet::DefaultMac };
+};
+
 // Per-kind host destinations resolved from the command line. Each entry in paths
 // names one host sink ("" means the process stdio); a console with more than one
 // entry fans its output out to all of them.
@@ -78,10 +86,11 @@ struct ResolvedConsoles {
 
 void printUsage(std::string_view program)
 {
-    logInfo("usage: {} [--kernel <pvh-elf>] [--initrd <path>] [--disk <image>] [--firmware <path>] [--memory <MiB>] [--cmdline <args>] [--console <kind>[,file=<path>]] [--help]", program);
+    logInfo("usage: {} [--kernel <pvh-elf>] [--initrd <path>] [--disk <image>] [--net tap=<ifname>[,mac=<addr>]] [--firmware <path>] [--memory <MiB>] [--cmdline <args>] [--console <kind>[,file=<path>]] [--help]", program);
     logInfo("  --kernel <pvh-elf>        PVH direct-boot a kernel/firmware (e.g. CloudHv OVMF)");
     logInfo("  --initrd <path>           initramfs to hand the PVH kernel as a boot module");
     logInfo("  --disk <image>            attach a raw disk image as a virtio-blk device");
+    logInfo("  --net tap=<ifname>[,mac=<addr>]  attach a virtio-net device to a Linux TAP interface");
     logInfo("  --console <kind>[,file=path]  enable debug or serial console output");
     logInfo("  --firmware/--bios <path>  boot a legacy firmware image from the reset vector");
     logInfo("  --cmdline <args>          kernel command line passed via PVH boot info");
@@ -123,6 +132,65 @@ ConsoleSpec parseConsoleSpec(std::string_view value)
 
     spec.filePath = path;
     return spec;
+}
+
+std::uint8_t hexDigit(char value)
+{
+    if (value >= '0' && value <= '9')
+        return static_cast<std::uint8_t>(value - '0');
+    if (value >= 'a' && value <= 'f')
+        return static_cast<std::uint8_t>(value - 'a' + 10);
+    if (value >= 'A' && value <= 'F')
+        return static_cast<std::uint8_t>(value - 'A' + 10);
+    throw std::invalid_argument("invalid MAC address hex digit");
+}
+
+std::array<std::uint8_t, 6> parseMacAddress(std::string_view value)
+{
+    if (value.size() != 17)
+        throw std::invalid_argument("MAC address must use xx:xx:xx:xx:xx:xx format");
+
+    std::array<std::uint8_t, 6> mac {};
+    for (std::size_t i = 0; i < mac.size(); ++i) {
+        const std::size_t offset = i * 3;
+        if (i != mac.size() - 1 && value[offset + 2] != ':')
+            throw std::invalid_argument("MAC address must use xx:xx:xx:xx:xx:xx format");
+        mac[i] = static_cast<std::uint8_t>((hexDigit(value[offset]) << 4) | hexDigit(value[offset + 1]));
+    }
+    if ((mac[0] & 0x01) != 0)
+        throw std::invalid_argument("virtio-net MAC address must be unicast");
+    return mac;
+}
+
+NetworkConfig parseNetworkSpec(std::string_view value)
+{
+    NetworkConfig config;
+    config.enabled = true;
+
+    while (!value.empty()) {
+        const std::size_t comma = value.find(',');
+        const std::string_view option = value.substr(0, comma);
+        constexpr std::string_view TapPrefix = "tap=";
+        constexpr std::string_view MacPrefix = "mac=";
+
+        if (option.starts_with(TapPrefix)) {
+            config.tapName = option.substr(TapPrefix.size());
+            if (config.tapName.empty())
+                throw std::invalid_argument("--net tap name must not be empty");
+        } else if (option.starts_with(MacPrefix)) {
+            config.mac = parseMacAddress(option.substr(MacPrefix.size()));
+        } else {
+            throw std::invalid_argument("--net supports tap=<ifname> and optional mac=<addr>");
+        }
+
+        if (comma == std::string_view::npos)
+            break;
+        value = value.substr(comma + 1);
+    }
+
+    if (config.tapName.empty())
+        throw std::invalid_argument("--net requires tap=<ifname>");
+    return config;
 }
 
 ConsoleTargets& targetFor(ResolvedConsoles& consoles, ConsoleKind kind)
@@ -175,7 +243,7 @@ void bindConsoleStreams(Console& console, ConsoleStreamRegistry& registry, const
 // Direct-boots a PVH kernel or firmware (CloudHv OVMF, a PVH Linux kernel, ...).
 // No fw_cfg: the VMM hands the guest an hvm_start_info struct via %ebx. The COM1
 // serial console and the 0x402 debug port are routed to stdout.
-int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleConfig& consoleConfig)
+int runKernel(MachineConfig config, const std::string& diskPath, const NetworkConfig& networkConfig, const ConsoleConfig& consoleConfig)
 {
     Machine machine(config);
 
@@ -209,9 +277,14 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
 
     std::optional<VirtioBlk> disk;
+    std::optional<VirtioNet> net;
     if (!diskPath.empty()) {
         disk.emplace(diskPath, machine.guestRam(), machine.msiController());
         pciHostBridge.addDevice(0, 1, 0, *disk);
+    }
+    if (networkConfig.enabled) {
+        net.emplace(createTapNetworkBackend(networkConfig.tapName), machine.guestRam(), machine.msiController(), networkConfig.mac);
+        pciHostBridge.addDevice(0, 2, 0, *net);
     }
     logInfo("PVH-booting kernel on the {} backend with {} MiB of RAM",
         machine.hypervisorName(), config.memorySizeBytes >> 20);
@@ -224,7 +297,7 @@ int runKernel(MachineConfig config, const std::string& diskPath, const ConsoleCo
 // reset vector with an in-kernel interrupt controller. Both its serial console
 // (COM1, 0x3F8) and its debug port (0x402) are routed to stdout so the firmware
 // banner is visible; hypervisor logs stay on stderr.
-int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
+int runFirmware(MachineConfig config, const NetworkConfig& networkConfig, const ConsoleConfig& consoleConfig)
 {
     Machine machine(config);
 
@@ -233,6 +306,7 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
 
     Uart16550 serialConsole(machine.legacyInterruptController());
     std::optional<DebugConsole> firmwareDebug;
+    std::optional<VirtioNet> net;
     Cmos cmos(config.memorySizeBytes);
     AcpiPm acpiPm;
     PciHostBridge pciHostBridge;
@@ -254,6 +328,10 @@ int runFirmware(MachineConfig config, const ConsoleConfig& consoleConfig)
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
+    if (networkConfig.enabled) {
+        net.emplace(createTapNetworkBackend(networkConfig.tapName), machine.guestRam(), machine.msiController(), networkConfig.mac);
+        pciHostBridge.addDevice(0, 2, 0, *net);
+    }
     logInfo("booting firmware on the {} backend with {} MiB of RAM",
         machine.hypervisorName(), config.memorySizeBytes >> 20);
     machine.run();
@@ -302,6 +380,7 @@ int main(int argc, char** argv)
 
         MachineConfig config;
         ConsoleConfig consoleConfig;
+        NetworkConfig networkConfig;
         std::string diskPath;
         bool memorySpecified = false;
         for (std::size_t i = 1; i < arguments.size(); ++i) {
@@ -315,6 +394,8 @@ int main(int argc, char** argv)
                 config.initrdPath = arguments[++i];
             } else if (argument == "--disk" && i + 1 < arguments.size()) {
                 diskPath = arguments[++i];
+            } else if (argument == "--net" && i + 1 < arguments.size()) {
+                networkConfig = parseNetworkSpec(arguments[++i]);
             } else if (argument == "--console") {
                 if (i + 1 >= arguments.size())
                     throw std::invalid_argument("--console requires a value");
@@ -346,8 +427,8 @@ int main(int argc, char** argv)
         }
 
         if (kernelMode)
-            return runKernel(std::move(config), diskPath, consoleConfig);
-        return firmwareMode ? runFirmware(std::move(config), consoleConfig) : runDemo(std::move(config), consoleConfig);
+            return runKernel(std::move(config), diskPath, networkConfig, consoleConfig);
+        return firmwareMode ? runFirmware(std::move(config), networkConfig, consoleConfig) : runDemo(std::move(config), consoleConfig);
     } catch (const std::exception& error) {
         logError("fatal: {}", error.what());
         return EXIT_FAILURE;
