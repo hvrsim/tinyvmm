@@ -43,6 +43,7 @@ namespace {
 
     constexpr std::uint32_t ProgramTypeLoad = 1;
     constexpr std::uint32_t ProgramTypeNote = 4;
+    constexpr std::uint16_t MachineI386 = 3;
     constexpr std::uint16_t MachineX86_64 = 62;
     constexpr std::uint8_t ElfClass64 = 2;
     constexpr std::uint8_t ElfDataLittleEndian = 1;
@@ -84,7 +85,7 @@ void PvhImage::parse()
         return;
     if (header.ident[4] != ElfClass64 || header.ident[5] != ElfDataLittleEndian)
         return;
-    if (header.machine != MachineX86_64)
+    if (header.machine != MachineX86_64 && header.machine != MachineI386)
         return;
     if (header.phentsize < sizeof(Elf64ProgramHeader))
         return;

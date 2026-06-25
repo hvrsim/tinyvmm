@@ -38,22 +38,22 @@ namespace {
         bytes[offset + 3] = static_cast<std::uint8_t>(value >> 24);
     }
 
-    std::array<std::uint8_t, 16> virtioPciCap(std::uint8_t cfgType, std::uint32_t offset, std::uint32_t length)
+    std::array<std::uint8_t, 16> virtioPciCap(std::uint8_t cfgType, std::uint8_t barIndex, std::uint32_t offset, std::uint32_t length)
     {
         std::array<std::uint8_t, 16> capability {};
         capability[0] = 0x09; // Vendor-specific capability.
         capability[2] = static_cast<std::uint8_t>(capability.size());
         capability[3] = cfgType;
-        capability[4] = 0; // BAR 0.
+        capability[4] = barIndex;
         putLe32(capability, 8, offset);
         putLe32(capability, 12, length);
         return capability;
     }
 
-    std::array<std::uint8_t, 20> virtioNotifyCap()
+    std::array<std::uint8_t, 20> virtioNotifyCap(std::uint8_t barIndex)
     {
         std::array<std::uint8_t, 20> capability {};
-        auto base = virtioPciCap(2, 0x1000, 0x1000);
+        auto base = virtioPciCap(2, barIndex, 0x1000, 0x1000);
         std::copy(base.begin(), base.end(), capability.begin());
         capability[2] = static_cast<std::uint8_t>(capability.size());
         putLe32(capability, 16, 0); // notify_off_multiplier, one doorbell slot per queue.
@@ -69,13 +69,13 @@ VirtioPciDevice::VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<
 {
     m_configSpace.setRevisionId(1);
     m_configSpace.setClass(config.classCode, config.subclass, config.programmingInterface);
-    m_configSpace.setSubsystem(PciVendorId, config.virtioDeviceId);
-    m_configSpace.setBar(0, PciBarType::Memory64, BarSize, *this);
+    m_configSpace.setSubsystem(PciVendorId, static_cast<std::uint16_t>(0x40 + config.virtioDeviceId));
+    m_configSpace.setBar(ModernBarIndex, PciBarType::Memory32, BarSize, *this);
 
-    const auto commonCapability = virtioPciCap(1, CommonCfgOffset, 0x1000);
-    const auto notifyCapability = virtioNotifyCap();
-    const auto isrCapability = virtioPciCap(3, IsrOffset, 0x1000);
-    const auto deviceCapability = virtioPciCap(4, DeviceCfgOffset, config.deviceConfigSize);
+    const auto commonCapability = virtioPciCap(1, ModernBarIndex, CommonCfgOffset, 0x1000);
+    const auto notifyCapability = virtioNotifyCap(ModernBarIndex);
+    const auto isrCapability = virtioPciCap(3, ModernBarIndex, IsrOffset, 0x1000);
+    const auto deviceCapability = virtioPciCap(4, ModernBarIndex, DeviceCfgOffset, config.deviceConfigSize);
     m_configSpace.addCapability(commonCapability);
     m_configSpace.addCapability(notifyCapability);
     m_configSpace.addCapability(isrCapability);
@@ -86,7 +86,7 @@ VirtioPciDevice::VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<
     m_msixTable.assign(static_cast<std::size_t>(m_msixTableSize) * 16, 0);
     m_msixPba.assign(((static_cast<std::size_t>(m_msixTableSize) + 63) / 64) * 8, 0);
     m_queueVectors.assign(config.queueCount, NoMsixVector);
-    m_configSpace.addMsixCapability(m_msixTableSize, 0, MsixTableOffset, MsixPbaOffset);
+    m_configSpace.addMsixCapability(m_msixTableSize, ModernBarIndex, MsixTableOffset, MsixPbaOffset);
 
     m_queues.reserve(config.queueCount);
     for (std::uint16_t i = 0; i < config.queueCount; ++i)

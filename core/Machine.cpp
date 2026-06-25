@@ -24,11 +24,13 @@ namespace {
 
     // Low-memory layout for the PVH boot-info structures the VMM hands the guest.
     // These sit well below the typical >=1MiB load address of PVH payloads.
+    constexpr std::uint64_t BootGdtAddress = 0x500;
+    constexpr std::uint64_t BootIdtAddress = 0x520;
     constexpr std::uint64_t PvhStartInfoAddress = 0x6000;
     constexpr std::uint64_t PvhModlistAddress = 0x6800;
     constexpr std::uint64_t PvhMemmapAddress = 0x7000;
-    constexpr std::uint64_t PvhCmdlineAddress = 0x8000;
-    constexpr std::size_t PvhCmdlineMaxLength = 0x800;
+    constexpr std::uint64_t PvhCmdlineAddress = 0x20000;
+    constexpr std::size_t PvhCmdlineMaxLength = 0x10000;
     constexpr std::uint64_t AcpiRegionAddress = 0x9000;
     constexpr std::uint64_t AcpiRegionSize = 0x1000;
     constexpr std::uint64_t AcpiRsdpAddress = AcpiRegionAddress;
@@ -40,6 +42,13 @@ namespace {
 
     constexpr std::uint64_t LocalApicAddress = 0xfee00000;
     constexpr std::uint64_t IoApicAddress = 0xfec00000;
+
+    constexpr std::array<std::uint64_t, 4> CloudHvBootGdt {
+        0,
+        0x00cf9b000000ffffull,
+        0x00cf93000000ffffull,
+        0x00008b0000000067ull,
+    };
 
 #pragma pack(push, 1)
     struct AcpiTableHeader {
@@ -431,6 +440,9 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& initrdPa
     memmap[entries++] = { PciEcamBase, PciEcamWindowSize, static_cast<std::uint32_t>(MemmapType::Reserved), 0 };
 
     std::uint8_t* ram = m_memory.hostData();
+    std::memcpy(ram + BootGdtAddress, CloudHvBootGdt.data(), CloudHvBootGdt.size() * sizeof(CloudHvBootGdt[0]));
+    std::uint64_t bootIdt = 0;
+    std::memcpy(ram + BootIdtAddress, &bootIdt, sizeof(bootIdt));
     std::memcpy(ram + PvhMemmapAddress, memmap.data(), entries * sizeof(HvmMemmapTableEntry));
 
     std::uint64_t cmdlineAddress = 0;

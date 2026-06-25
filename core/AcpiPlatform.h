@@ -10,6 +10,8 @@ namespace tinyvmm {
 inline constexpr std::uint16_t AcpiPmSleepControlPort = 0x600;
 inline constexpr std::uint16_t AcpiPmSleepStatusPort = 0x601;
 inline constexpr std::uint16_t AcpiPmResetPort = 0x604;
+inline constexpr std::uint16_t AcpiPmTimerPort = 0x608;
+inline constexpr std::uint16_t AcpiPmLastPort = 0x60b;
 
 // Value the guest writes to the reset register to request a reset.
 inline constexpr std::uint8_t AcpiPmResetValue = 0x01;

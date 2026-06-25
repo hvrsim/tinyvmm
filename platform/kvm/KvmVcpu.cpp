@@ -43,6 +43,10 @@ namespace {
         std::cerr << std::format(format, std::forward<Args>(args)...);
     }
 
+    constexpr std::uint64_t BootGdtStart = 0x500;
+    constexpr std::uint64_t BootIdtStart = 0x520;
+    constexpr std::size_t BootGdtBytes = 4 * sizeof(std::uint64_t);
+
 } // namespace
 
 std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config)
@@ -120,7 +124,7 @@ void KvmVcpu::setupPvh(std::uint64_t entryPoint, std::uint64_t bootInfoAddress)
     kvm_segment code {};
     code.base = 0;
     code.limit = 0xffffffff;
-    code.selector = 0x10;
+    code.selector = 0x08;
     code.type = 0xb; // Execute/read, accessed.
     code.present = 1;
     code.dpl = 0;
@@ -130,8 +134,15 @@ void KvmVcpu::setupPvh(std::uint64_t entryPoint, std::uint64_t bootInfoAddress)
     code.g = 1; // 4KiB granularity.
 
     kvm_segment data = code;
-    data.selector = 0x18;
+    data.selector = 0x10;
     data.type = 0x3; // Read/write, accessed.
+
+    kvm_segment task = data;
+    task.selector = 0x18;
+    task.type = 0xb; // 32-bit available TSS, accessed.
+    task.s = 0;
+    task.limit = 0x67;
+    task.g = 0;
 
     sregs.cs = code;
     sregs.ds = data;
@@ -139,8 +150,13 @@ void KvmVcpu::setupPvh(std::uint64_t entryPoint, std::uint64_t bootInfoAddress)
     sregs.fs = data;
     sregs.gs = data;
     sregs.ss = data;
+    sregs.tr = task;
+    sregs.gdt.base = BootGdtStart;
+    sregs.gdt.limit = static_cast<std::uint16_t>(BootGdtBytes - 1);
+    sregs.idt.base = BootIdtStart;
+    sregs.idt.limit = sizeof(std::uint64_t) - 1;
 
-    sregs.cr0 = (sregs.cr0 | 0x1u) & ~(1u << 31); // Set PE, clear PG.
+    sregs.cr0 = 0x1; // CR0.PE only, matching Cloud Hypervisor's PVH entry state.
     sregs.cr4 = 0;
     sregs.efer = 0; // No long mode.
 
@@ -178,10 +194,6 @@ void KvmVcpu::run()
                     trace("[trace] MMIO {} addr={:#x} len={} rip={:#x}\n",
                         m_run->mmio.is_write ? "write" : "read",
                         m_run->mmio.phys_addr, m_run->mmio.len, instructionPointer());
-                } else if (m_run->exit_reason == KVM_EXIT_IO) {
-                    trace("[trace] IO {} port={:#x} size={} rip={:#x}\n",
-                        m_run->io.direction == KVM_EXIT_IO_OUT ? "out" : "in",
-                        m_run->io.port, m_run->io.size, instructionPointer());
                 } else {
                     trace("[trace] exit={} rip={:#x}\n", m_run->exit_reason, instructionPointer());
                 }
@@ -196,10 +208,16 @@ void KvmVcpu::run()
                     if (m_run->io.direction == KVM_EXIT_IO_OUT) {
                         std::uint32_t value = 0;
                         std::memcpy(&value, slot, m_run->io.size);
+                        if (traceEnabled())
+                            trace("[trace] IO out port={:#x} size={} count={} value={:#x} rip={:#x}\n",
+                                m_run->io.port, m_run->io.size, m_run->io.count, value, instructionPointer());
                         m_ioBus.write(m_run->io.port, m_run->io.size, value);
                     } else {
                         std::uint32_t value = m_ioBus.read(m_run->io.port, m_run->io.size);
                         std::memcpy(slot, &value, m_run->io.size);
+                        if (traceEnabled())
+                            trace("[trace] IO in port={:#x} size={} count={} value={:#x} rip={:#x}\n",
+                                m_run->io.port, m_run->io.size, m_run->io.count, value, instructionPointer());
                     }
                 }
                 break;

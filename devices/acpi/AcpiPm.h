@@ -2,6 +2,7 @@
 
 #include "core/IoDevice.h"
 
+#include <chrono>
 #include <cstdint>
 
 namespace tinyvmm {
@@ -12,8 +13,15 @@ namespace tinyvmm {
 // GuestExitRequested mechanism, just like a real machine powering off.
 class AcpiPm final : public IoDevice {
 public:
+    AcpiPm();
+
     [[nodiscard]] std::uint32_t ioRead(std::uint16_t port, std::uint8_t size) override;
     void ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value) override;
+
+private:
+    [[nodiscard]] std::uint32_t timerValue() const;
+
+    std::chrono::steady_clock::time_point m_startTime;
 };
 
 } // namespace tinyvmm

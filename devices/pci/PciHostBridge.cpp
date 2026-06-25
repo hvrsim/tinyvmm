@@ -49,7 +49,7 @@ namespace {
 } // namespace
 
 PciHostBridge::RootBridge::RootBridge()
-    : m_config(0x8086, 0x1237) // Intel 440FX-compatible host bridge.
+    : m_config(0x8086, 0x0d57) // Cloud Hypervisor host bridge.
 {
     m_config.setClass(0x06, 0x00, 0x00); // Base class 0x06 (bridge), host bridge.
 }

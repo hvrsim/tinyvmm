@@ -64,6 +64,7 @@ private:
     static constexpr std::uint64_t DeviceCfgOffset = 0x3000;
     static constexpr std::uint64_t MsixTableOffset = 0x4000;
     static constexpr std::uint64_t MsixPbaOffset = 0x5000;
+    static constexpr std::uint8_t ModernBarIndex = 0;
     static constexpr std::uint16_t NoMsixVector = 0xffff;
 
     [[nodiscard]] std::uint64_t commonRead(std::uint64_t offset, std::uint8_t size) const;

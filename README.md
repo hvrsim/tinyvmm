@@ -74,6 +74,18 @@ curl -L -o hypervisor-fw \
 ./build/tinyvmm --kernel hypervisor-fw --disk boot.img   # prints "EFI OK" over serial
 ```
 
+To use Cloud Hypervisor's prebuilt EDK2 CloudHv OVMF release instead of
+`rust-hypervisor-firmware`:
+
+```sh
+scripts/fetch-cloudhv-ovmf.sh --output CLOUDHV.fd
+./build/tinyvmm --kernel CLOUDHV.fd --disk boot.img
+```
+
+The script downloads `CLOUDHV.fd` from the `cloud-hypervisor/edk2`
+`ch-1e1b96f126` release and verifies its SHA-256 digest before copying it into
+place.
+
 Console output is selectable and repeatable:
 
 ```sh

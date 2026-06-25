@@ -9,6 +9,9 @@
 #include "devices/char/DebugConsole.h"
 #include "devices/char/Uart16550.h"
 #include "devices/debug/DebugExit.h"
+#include "devices/isa/DmaController.h"
+#include "devices/isa/I8042Controller.h"
+#include "devices/isa/SystemControlPort.h"
 #include "devices/pci/PciHostBridge.h"
 #include "devices/virtio/VirtioBlk.h"
 #include "devices/virtio/VirtioNet.h"
@@ -233,6 +236,9 @@ int runKernel(MachineConfig config, const std::string& diskPath, const NetworkCo
     DebugExit debugExit;
     AcpiPm acpiPm;
     Cmos cmos(config.memorySizeBytes);
+    DmaController dmaController;
+    I8042Controller i8042Controller;
+    SystemControlPort systemControlPort;
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
@@ -248,8 +254,13 @@ int runKernel(MachineConfig config, const std::string& diskPath, const NetworkCo
         machine.attachConsole(*firmwareDebug);
     }
     machine.addIoDevice(DebugExit::Port, DebugExit::Port, debugExit);
-    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmResetPort, acpiPm);
+    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmLastPort, acpiPm);
     machine.addIoDevice(Cmos::IndexPort, Cmos::DataPort, cmos);
+    machine.addIoDevice(DmaController::FirstControllerFirstPort, DmaController::FirstControllerLastPort, dmaController);
+    machine.addIoDevice(DmaController::PageRegisterFirstPort, DmaController::PageRegisterLastPort, dmaController);
+    machine.addIoDevice(DmaController::SecondControllerFirstPort, DmaController::SecondControllerLastPort, dmaController);
+    machine.addIoDevice(I8042Controller::FirstPort, I8042Controller::LastPort, i8042Controller);
+    machine.addIoDevice(SystemControlPort::Port, SystemControlPort::Port, systemControlPort);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
@@ -287,6 +298,9 @@ int runFirmware(MachineConfig config, const NetworkConfig& networkConfig, const 
     std::optional<VirtioNet> net;
     Cmos cmos(config.memorySizeBytes);
     AcpiPm acpiPm;
+    DmaController dmaController;
+    I8042Controller i8042Controller;
+    SystemControlPort systemControlPort;
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
@@ -302,7 +316,12 @@ int runFirmware(MachineConfig config, const NetworkConfig& networkConfig, const 
         machine.attachConsole(*firmwareDebug);
     }
     machine.addIoDevice(Cmos::IndexPort, Cmos::DataPort, cmos);
-    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmResetPort, acpiPm);
+    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmLastPort, acpiPm);
+    machine.addIoDevice(DmaController::FirstControllerFirstPort, DmaController::FirstControllerLastPort, dmaController);
+    machine.addIoDevice(DmaController::PageRegisterFirstPort, DmaController::PageRegisterLastPort, dmaController);
+    machine.addIoDevice(DmaController::SecondControllerFirstPort, DmaController::SecondControllerLastPort, dmaController);
+    machine.addIoDevice(I8042Controller::FirstPort, I8042Controller::LastPort, i8042Controller);
+    machine.addIoDevice(SystemControlPort::Port, SystemControlPort::Port, systemControlPort);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
