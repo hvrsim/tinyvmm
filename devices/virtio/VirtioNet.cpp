@@ -76,6 +76,8 @@ namespace {
 
     constexpr std::size_t BaseHeaderSize = 10;
     constexpr std::size_t MergeableHeaderSize = 12;
+    constexpr std::size_t ModernHeaderSize = 12;
+    constexpr std::uint32_t NetConfigSize = 12;
 
     VirtioPciDeviceConfig virtioNetConfig()
     {
@@ -87,7 +89,7 @@ namespace {
             .queueCount = QueueCount,
             .queueSize = VirtioNet::QueueSize,
             .deviceFeatures = DeviceFeatures,
-            .deviceConfigSize = 0x1000,
+            .deviceConfigSize = NetConfigSize,
         };
     }
 
@@ -384,7 +386,7 @@ bool VirtioNet::handleControlCommand(VirtQueue& virtQueue, const VirtQueueReques
 
 std::uint16_t VirtioNet::virtioHeaderSize() const
 {
-    return mergeableRxBuffers() ? MergeableHeaderSize : BaseHeaderSize;
+    return ((driverFeatures() & VirtioFeature::Version1) != 0 || mergeableRxBuffers()) ? ModernHeaderSize : BaseHeaderSize;
 }
 
 bool VirtioNet::mergeableRxBuffers() const

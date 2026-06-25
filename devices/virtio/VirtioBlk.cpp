@@ -19,6 +19,7 @@ namespace {
     constexpr std::uint8_t BlkStatusOk = 0;
     constexpr std::uint8_t BlkStatusIoErr = 1;
     constexpr std::uint8_t BlkStatusUnsupported = 2;
+    constexpr std::uint32_t BlkConfigSize = 8;
 
     VirtioPciDeviceConfig virtioBlkConfig()
     {
@@ -30,7 +31,7 @@ namespace {
             .queueCount = 1,
             .queueSize = VirtioBlk::QueueSize,
             .deviceFeatures = 0,
-            .deviceConfigSize = 0x1000,
+            .deviceConfigSize = BlkConfigSize,
         };
     }
 
