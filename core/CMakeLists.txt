@@ -1,7 +1,9 @@
 target_sources(tinyvmm PRIVATE
     main.cpp
     Machine.cpp
-    Aml.cpp
+    acpi/Aml.cpp
+    acpi/AcpiPm.cpp
+    acpi/AcpiTables.cpp
     Console.cpp
     ConsoleStream.cpp
     ConsoleHost.cpp

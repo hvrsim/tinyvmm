@@ -3,8 +3,6 @@
 #include "core/Hypervisor.h"
 #include "core/LegacyInterruptController.h"
 #include "core/MsiController.h"
-#include "devices/isa/IoApic.h"
-#include "devices/isa/Pit.h"
 
 #include <condition_variable>
 #include <cstddef>
@@ -33,22 +31,19 @@ public:
 
     void signalMsi(std::uint64_t address, std::uint32_t data) override;
     void setIrqLine(std::uint8_t irq, bool asserted) override;
-    void endOfInterrupt(std::uint8_t vector) { m_ioApic.endOfInterrupt(vector); }
     void waitForInterrupt();
 
 private:
     KvmHypervisor(int kvmFd, int vmFd, std::size_t vcpuMmapSize);
 
     void configureCpuid(int vcpuFd);
+    void notifyInterrupt();
 
     int m_kvmFd { -1 };
     int m_vmFd { -1 };
     std::size_t m_vcpuMmapSize { 0 };
     std::uint32_t m_nextSlot { 0 };
     bool m_interruptControllerEnabled { false };
-    bool m_devicesRegistered { false };
-    IoApic m_ioApic;
-    Pit m_pit;
 
     std::mutex m_interruptMutex;
     std::condition_variable m_interruptCondition;

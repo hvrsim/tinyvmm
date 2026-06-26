@@ -61,10 +61,15 @@ std::unique_ptr<Hypervisor> KvmHypervisor::create()
         ::close(kvmFd);
         throw std::runtime_error("KVM does not support KVM_CAP_SIGNAL_MSI");
     }
-    if (::ioctl(kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_SPLIT_IRQCHIP) <= 0) {
+    if (::ioctl(kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_IRQCHIP) <= 0) {
         ::close(vmFd);
         ::close(kvmFd);
-        throw std::runtime_error("KVM does not support KVM_CAP_SPLIT_IRQCHIP");
+        throw std::runtime_error("KVM does not support KVM_CAP_IRQCHIP");
+    }
+    if (::ioctl(kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_PIT2) <= 0) {
+        ::close(vmFd);
+        ::close(kvmFd);
+        throw std::runtime_error("KVM does not support KVM_CAP_PIT2");
     }
 
     return std::unique_ptr<Hypervisor>(new KvmHypervisor(kvmFd, vmFd, static_cast<std::size_t>(mmapSize)));
@@ -74,14 +79,11 @@ KvmHypervisor::KvmHypervisor(int kvmFd, int vmFd, std::size_t vcpuMmapSize)
     : m_kvmFd(kvmFd)
     , m_vmFd(vmFd)
     , m_vcpuMmapSize(vcpuMmapSize)
-    , m_ioApic(*this)
-    , m_pit(*this)
 {
 }
 
 KvmHypervisor::~KvmHypervisor()
 {
-    m_pit.stop();
     if (m_vmFd >= 0)
         ::close(m_vmFd);
     if (m_kvmFd >= 0)
@@ -90,13 +92,17 @@ KvmHypervisor::~KvmHypervisor()
 
 void KvmHypervisor::createInterruptController()
 {
-    // Split irqchip keeps KVM's in-kernel local APIC but leaves the I/O APIC and
-    // PIT in userspace. This mirrors cloud-hypervisor's split mode.
-    kvm_enable_cap cap {};
-    cap.cap = KVM_CAP_SPLIT_IRQCHIP;
-    cap.args[0] = IoApic::RedirectionEntryCount;
-    if (::ioctl(m_vmFd, KVM_ENABLE_CAP, &cap) < 0)
-        throwErrno("KVM_ENABLE_CAP(KVM_CAP_SPLIT_IRQCHIP)");
+    if (m_interruptControllerEnabled)
+        return;
+
+    if (::ioctl(m_vmFd, KVM_CREATE_IRQCHIP, 0) < 0)
+        throwErrno("KVM_CREATE_IRQCHIP");
+
+    kvm_pit_config pit {};
+    pit.flags = KVM_PIT_SPEAKER_DUMMY;
+    if (::ioctl(m_vmFd, KVM_CREATE_PIT2, &pit) < 0)
+        throwErrno("KVM_CREATE_PIT2");
+
     m_interruptControllerEnabled = true;
 }
 
@@ -131,19 +137,21 @@ void KvmHypervisor::signalMsi(std::uint64_t address, std::uint32_t data)
     if (::ioctl(m_vmFd, KVM_SIGNAL_MSI, &msi) < 0)
         throwErrno("KVM_SIGNAL_MSI");
 
-    {
-        std::lock_guard<std::mutex> lock(m_interruptMutex);
-        m_interruptPending = true;
-    }
-    m_interruptCondition.notify_one();
+    notifyInterrupt();
 }
 
 void KvmHypervisor::setIrqLine(std::uint8_t irq, bool asserted)
 {
-    // Match the ACPI MADT ISA source override: IRQ0 is wired to I/O APIC pin 2,
-    // while other ISA lines are identity-mapped.
-    const std::uint8_t gsi = (irq == 0) ? 2 : irq;
-    m_ioApic.setIrqLine(gsi, asserted);
+    kvm_irq_level level {
+        .irq = irq,
+        .level = asserted ? 1u : 0u,
+    };
+
+    if (::ioctl(m_vmFd, KVM_IRQ_LINE, &level) < 0)
+        throwErrno("KVM_IRQ_LINE");
+
+    if (asserted)
+        notifyInterrupt();
 }
 
 void KvmHypervisor::waitForInterrupt()
@@ -151,6 +159,15 @@ void KvmHypervisor::waitForInterrupt()
     std::unique_lock<std::mutex> lock(m_interruptMutex);
     m_interruptCondition.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_interruptPending; });
     m_interruptPending = false;
+}
+
+void KvmHypervisor::notifyInterrupt()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_interruptMutex);
+        m_interruptPending = true;
+    }
+    m_interruptCondition.notify_one();
 }
 
 // Copies the host-supported CPUID leaves into the vCPU. Without this the guest
@@ -177,13 +194,6 @@ std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus, MmioBus& mmioBus, 
         throwErrno("KVM_CREATE_VCPU");
 
     configureCpuid(vcpuFd);
-
-    if (m_interruptControllerEnabled && !m_devicesRegistered) {
-        mmioBus.registerDevice(IoApic::BaseAddress, IoApic::WindowSize, m_ioApic);
-        ioBus.registerDevice(Pit::BasePort, Pit::LastPort, m_pit);
-        ioBus.registerDevice(Pit::SpeakerPort, Pit::SpeakerPort, m_pit);
-        m_devicesRegistered = true;
-    }
 
     return KvmVcpu::create(vcpuFd, m_vcpuMmapSize, ioBus, mmioBus, config, this);
 }

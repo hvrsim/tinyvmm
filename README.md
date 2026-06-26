@@ -36,9 +36,10 @@ A PVH serial stub remains as the smallest smoke test.
 - `core/` — hypervisor model and interfaces (`Machine`, `Hypervisor`, `Vcpu`,
   `GuestMemory`, `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`,
   `PciDevice`/`PciConfigSpace`, the `Console`/`ConsoleStream`/`ConsoleHost`
-  console abstraction, the PVH boot protocol and ELF loader).
+  console abstraction, `acpi/` table generation, the PVH boot protocol and ELF
+  loader).
 - `devices/` — device emulation: `char/Uart16550`/`DebugConsole`/`Cmos`,
-  `isa/IoApic`/`Pit`, `pci/PciHostBridge`,
+  `isa/I8042Controller`, `pci/PciHostBridge`,
   `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`/`VirtioNet`,
   `debug/DebugExit`.
 - `platform/` — the Linux/KVM backend and backend factory.

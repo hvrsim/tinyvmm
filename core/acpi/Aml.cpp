@@ -1,4 +1,4 @@
-#include "core/Aml.h"
+#include "core/acpi/Aml.h"
 
 #include <array>
 #include <stdexcept>

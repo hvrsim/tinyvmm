@@ -254,8 +254,6 @@ void KvmVcpu::run()
                 m_hypervisor->waitForInterrupt();
                 break;
             case KVM_EXIT_IOAPIC_EOI:
-                if (m_hypervisor)
-                    m_hypervisor->endOfInterrupt(m_run->eoi.vector);
                 break;
             case KVM_EXIT_SHUTDOWN:
                 throw std::runtime_error("guest entered shutdown state (triple fault) at rip "
