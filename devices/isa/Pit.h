@@ -14,25 +14,22 @@ namespace tinyvmm {
 class LegacyInterruptController;
 
 // A minimal Intel 8254 programmable interval timer on the legacy ports
-// 0x40-0x43 plus port 0x61's channel-2 gate/output bits. WHPX has no
-// in-hypervisor PIT (unlike KVM's KVM_CREATE_PIT2), so the backend emulates one
-// to match the KVM feature set:
-//   * the guest reads channel 2's down-counter to calibrate the TSC, and
-//   * channel 0 drives the periodic timer interrupt (IRQ 0) that advances jiffies.
-// A dedicated thread fires channel 0's interrupt through the LegacyInterruptController
-// while the guest runs.
-class WhpxPit final : public IoDevice {
+// 0x40-0x43 plus port 0x61's channel-2 gate/output bits. Channel 2 lets the
+// guest calibrate the TSC; channel 0 drives the periodic timer interrupt (IRQ 0)
+// that advances jiffies. A dedicated thread fires channel 0's interrupt through
+// the LegacyInterruptController while the guest runs.
+class Pit final : public IoDevice {
 public:
     static constexpr std::uint16_t BasePort = 0x40;
     static constexpr std::uint16_t LastPort = 0x43;
     static constexpr std::uint16_t SpeakerPort = 0x61;
     static constexpr std::uint8_t IrqLine = 0;
 
-    explicit WhpxPit(LegacyInterruptController& interruptController);
-    ~WhpxPit() override;
+    explicit Pit(LegacyInterruptController& interruptController);
+    ~Pit() override;
 
-    WhpxPit(const WhpxPit&) = delete;
-    WhpxPit& operator=(const WhpxPit&) = delete;
+    Pit(const Pit&) = delete;
+    Pit& operator=(const Pit&) = delete;
 
     [[nodiscard]] std::uint32_t ioRead(std::uint16_t port, std::uint8_t size) override;
     void ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value) override;

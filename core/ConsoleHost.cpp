@@ -11,16 +11,12 @@
 #include <cstring>
 #include <exception>
 
-#ifndef _WIN32
 #include <fcntl.h>
 #include <poll.h>
 #include <termios.h>
 #include <unistd.h>
-#endif
 
 namespace tinyvmm {
-
-#ifndef _WIN32
 
 namespace {
 
@@ -107,15 +103,6 @@ private:
     bool m_active { false };
 };
 
-#else
-
-class TerminalRawMode {
-public:
-    explicit TerminalRawMode(int) { }
-};
-
-#endif
-
 ConsoleHost::ConsoleHost() = default;
 
 ConsoleHost::~ConsoleHost()
@@ -127,8 +114,6 @@ void ConsoleHost::registerConsole(Console& console)
 {
     m_consoles.push_back(&console);
 }
-
-#ifndef _WIN32
 
 void ConsoleHost::start()
 {
@@ -259,14 +244,5 @@ void ConsoleHost::run()
         }
     }
 }
-
-#else
-
-void ConsoleHost::start() { }
-void ConsoleHost::stop() { }
-void ConsoleHost::wake() { }
-void ConsoleHost::run() { }
-
-#endif
 
 } // namespace tinyvmm

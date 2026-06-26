@@ -10,19 +10,17 @@ namespace tinyvmm {
 
 class MsiController;
 
-// A minimal Intel 82093AA I/O APIC. WHPX emulates only the local APIC, so the
-// backend models the I/O APIC itself to route legacy ISA interrupt lines. The
-// guest programs the redirection table through the IOREGSEL/IOWIN MMIO window at
-// 0xFEC00000; asserting a line synthesizes the equivalent MSI message from the
-// matching redirection entry and hands it to the MsiController, reusing the same
-// delivery path as PCI MSI-X.
-class WhpxIoApic final : public MmioDevice {
+// A minimal Intel 82093AA I/O APIC. The guest programs the redirection table
+// through the IOREGSEL/IOWIN MMIO window at 0xFEC00000; asserting a line
+// synthesizes the equivalent MSI message from the matching redirection entry and
+// hands it to the MsiController, reusing the same delivery path as PCI MSI-X.
+class IoApic final : public MmioDevice {
 public:
     static constexpr std::uint64_t BaseAddress = 0xfec00000ull;
     static constexpr std::uint64_t WindowSize = 0x1000;
     static constexpr std::uint8_t RedirectionEntryCount = 24;
 
-    explicit WhpxIoApic(MsiController& msiController);
+    explicit IoApic(MsiController& msiController);
 
     [[nodiscard]] std::uint64_t mmioRead(std::uint64_t offset, std::uint8_t size) override;
     void mmioWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value) override;

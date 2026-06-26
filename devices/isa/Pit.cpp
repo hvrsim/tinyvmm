@@ -1,4 +1,4 @@
-#include "platform/whpx/WhpxPit.h"
+#include "devices/isa/Pit.h"
 
 #include "core/LegacyInterruptController.h"
 
@@ -17,19 +17,19 @@ namespace {
 
 } // namespace
 
-WhpxPit::WhpxPit(LegacyInterruptController& interruptController)
+Pit::Pit(LegacyInterruptController& interruptController)
     : m_interruptController(interruptController)
 {
     m_loadTime.fill(Clock::now());
-    m_timerThread = std::thread(&WhpxPit::timerLoop, this);
+    m_timerThread = std::thread(&Pit::timerLoop, this);
 }
 
-WhpxPit::~WhpxPit()
+Pit::~Pit()
 {
     stop();
 }
 
-void WhpxPit::stop()
+void Pit::stop()
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -42,7 +42,7 @@ void WhpxPit::stop()
         m_timerThread.join();
 }
 
-std::uint32_t WhpxPit::ioRead(std::uint16_t port, std::uint8_t size)
+std::uint32_t Pit::ioRead(std::uint16_t port, std::uint8_t size)
 {
     std::uint32_t value = 0;
     for (std::uint8_t i = 0; i < size; ++i)
@@ -50,13 +50,13 @@ std::uint32_t WhpxPit::ioRead(std::uint16_t port, std::uint8_t size)
     return value;
 }
 
-void WhpxPit::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value)
+void Pit::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value)
 {
     for (std::uint8_t i = 0; i < size; ++i)
         writeByte(static_cast<std::uint16_t>(port + i), static_cast<std::uint8_t>(value >> (i * 8)));
 }
 
-std::uint8_t WhpxPit::readByte(std::uint16_t port)
+std::uint8_t Pit::readByte(std::uint16_t port)
 {
     if (port == SpeakerPort)
         return readSpeakerControl();
@@ -70,7 +70,7 @@ std::uint8_t WhpxPit::readByte(std::uint16_t port)
     return readData(channel);
 }
 
-void WhpxPit::writeByte(std::uint16_t port, std::uint8_t byte)
+void Pit::writeByte(std::uint16_t port, std::uint8_t byte)
 {
     if (port == SpeakerPort) {
         writeSpeakerControl(byte);
@@ -88,7 +88,7 @@ void WhpxPit::writeByte(std::uint16_t port, std::uint8_t byte)
     writeData(channel, byte);
 }
 
-void WhpxPit::writeControl(std::uint8_t byte)
+void Pit::writeControl(std::uint8_t byte)
 {
     const std::uint8_t channel = static_cast<std::uint8_t>(byte >> 6);
     if (channel == 3) {
@@ -116,7 +116,7 @@ void WhpxPit::writeControl(std::uint8_t byte)
     // The counter is not (re)loaded until a count is written to the data port.
 }
 
-void WhpxPit::writeData(std::uint8_t channel, std::uint8_t byte)
+void Pit::writeData(std::uint8_t channel, std::uint8_t byte)
 {
     switch (m_accessMode[channel]) {
     case 1: // Low byte only.
@@ -142,7 +142,7 @@ void WhpxPit::writeData(std::uint8_t channel, std::uint8_t byte)
     }
 }
 
-std::uint8_t WhpxPit::readData(std::uint8_t channel)
+std::uint8_t Pit::readData(std::uint8_t channel)
 {
     const std::uint16_t value = m_latchActive[channel] ? m_latchValue[channel] : currentCount(channel);
 
@@ -164,7 +164,7 @@ std::uint8_t WhpxPit::readData(std::uint8_t channel)
     }
 }
 
-void WhpxPit::writeSpeakerControl(std::uint8_t byte)
+void Pit::writeSpeakerControl(std::uint8_t byte)
 {
     const bool gateWasHigh = m_gate[2];
     const bool gateHigh = (byte & SpeakerGate2) != 0;
@@ -175,7 +175,7 @@ void WhpxPit::writeSpeakerControl(std::uint8_t byte)
         m_loadTime[2] = Clock::now();
 }
 
-std::uint8_t WhpxPit::readSpeakerControl() const
+std::uint8_t Pit::readSpeakerControl() const
 {
     std::uint8_t value = m_speakerControl;
     if (outputHigh(2))
@@ -183,7 +183,7 @@ std::uint8_t WhpxPit::readSpeakerControl() const
     return value;
 }
 
-void WhpxPit::latchCount(std::uint8_t channel)
+void Pit::latchCount(std::uint8_t channel)
 {
     if (m_latchActive[channel])
         return; // A latched value is already pending.
@@ -192,7 +192,7 @@ void WhpxPit::latchCount(std::uint8_t channel)
     m_readState[channel] = 0;
 }
 
-void WhpxPit::loadCounter(std::uint8_t channel)
+void Pit::loadCounter(std::uint8_t channel)
 {
     m_loadTime[channel] = Clock::now();
     m_latchActive[channel] = false;
@@ -200,7 +200,7 @@ void WhpxPit::loadCounter(std::uint8_t channel)
         armChannel0();
 }
 
-std::uint64_t WhpxPit::elapsedTicks(std::uint8_t channel) const
+std::uint64_t Pit::elapsedTicks(std::uint8_t channel) const
 {
     const auto elapsedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - m_loadTime[channel]).count();
     const std::uint64_t ns = elapsedNs > 0 ? static_cast<std::uint64_t>(elapsedNs) : 0;
@@ -210,7 +210,7 @@ std::uint64_t WhpxPit::elapsedTicks(std::uint8_t channel) const
 
 // Returns the channel's current down-counter value, derived from the elapsed time
 // since it was loaded at the 1.193182 MHz PIT input frequency.
-std::uint16_t WhpxPit::currentCount(std::uint8_t channel) const
+std::uint16_t Pit::currentCount(std::uint8_t channel) const
 {
     const std::uint32_t span = m_reload[channel] ? m_reload[channel] : 0x10000;
     if (!m_gate[channel])
@@ -230,7 +230,7 @@ std::uint16_t WhpxPit::currentCount(std::uint8_t channel) const
     }
 }
 
-bool WhpxPit::outputHigh(std::uint8_t channel) const
+bool Pit::outputHigh(std::uint8_t channel) const
 {
     if (!m_gate[channel])
         return false;
@@ -252,7 +252,7 @@ bool WhpxPit::outputHigh(std::uint8_t channel) const
     }
 }
 
-void WhpxPit::armChannel0()
+void Pit::armChannel0()
 {
     const bool periodic = m_operatingMode[0] == 2 || m_operatingMode[0] == 3;
     {
@@ -265,7 +265,7 @@ void WhpxPit::armChannel0()
     m_condition.notify_all();
 }
 
-void WhpxPit::timerLoop()
+void Pit::timerLoop()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     while (!m_stop) {
@@ -297,7 +297,7 @@ void WhpxPit::timerLoop()
     }
 }
 
-void WhpxPit::raiseChannel0Irq()
+void Pit::raiseChannel0Irq()
 {
     m_interruptController.setIrqLine(IrqLine, true);
     m_interruptController.setIrqLine(IrqLine, false);

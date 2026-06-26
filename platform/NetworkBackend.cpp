@@ -7,19 +7,15 @@
 #include <system_error>
 #include <utility>
 
-#if defined(__linux__)
 #include <fcntl.h>
 #include <linux/if.h>
 #include <linux/if_tun.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
-#endif
 
 namespace tinyvmm {
 
 namespace {
-
-#if defined(__linux__)
 
     [[noreturn]] void throwErrno(const char* what)
     {
@@ -137,18 +133,11 @@ namespace {
         int m_fd { -1 };
     };
 
-#endif
-
 } // namespace
 
 std::unique_ptr<NetworkBackend> createTapNetworkBackend(std::string_view interfaceName)
 {
-#if defined(__linux__)
     return std::make_unique<TapNetworkBackend>(interfaceName);
-#else
-    static_cast<void>(interfaceName);
-    throw std::runtime_error("TAP networking is only supported on Linux");
-#endif
 }
 
 } // namespace tinyvmm

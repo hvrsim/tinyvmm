@@ -91,11 +91,10 @@ KvmHypervisor::~KvmHypervisor()
 void KvmHypervisor::createInterruptController()
 {
     // Split irqchip keeps KVM's in-kernel local APIC but leaves the I/O APIC and
-    // PIT in userspace. This mirrors cloud-hypervisor's split mode and lets KVM
-    // exercise the same custom PIT/IOAPIC path that WHPX needs.
+    // PIT in userspace. This mirrors cloud-hypervisor's split mode.
     kvm_enable_cap cap {};
     cap.cap = KVM_CAP_SPLIT_IRQCHIP;
-    cap.args[0] = WhpxIoApic::RedirectionEntryCount;
+    cap.args[0] = IoApic::RedirectionEntryCount;
     if (::ioctl(m_vmFd, KVM_ENABLE_CAP, &cap) < 0)
         throwErrno("KVM_ENABLE_CAP(KVM_CAP_SPLIT_IRQCHIP)");
     m_interruptControllerEnabled = true;
@@ -180,9 +179,9 @@ std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus, MmioBus& mmioBus, 
     configureCpuid(vcpuFd);
 
     if (m_interruptControllerEnabled && !m_devicesRegistered) {
-        mmioBus.registerDevice(WhpxIoApic::BaseAddress, WhpxIoApic::WindowSize, m_ioApic);
-        ioBus.registerDevice(WhpxPit::BasePort, WhpxPit::LastPort, m_pit);
-        ioBus.registerDevice(WhpxPit::SpeakerPort, WhpxPit::SpeakerPort, m_pit);
+        mmioBus.registerDevice(IoApic::BaseAddress, IoApic::WindowSize, m_ioApic);
+        ioBus.registerDevice(Pit::BasePort, Pit::LastPort, m_pit);
+        ioBus.registerDevice(Pit::SpeakerPort, Pit::SpeakerPort, m_pit);
         m_devicesRegistered = true;
     }
 

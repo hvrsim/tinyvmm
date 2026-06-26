@@ -5,6 +5,8 @@ target_sources(tinyvmm PRIVATE
     char/Cmos.cpp
     isa/DmaController.cpp
     isa/I8042Controller.cpp
+    isa/IoApic.cpp
+    isa/Pit.cpp
     isa/SystemControlPort.cpp
     pci/PciHostBridge.cpp
     debug/DebugExit.cpp

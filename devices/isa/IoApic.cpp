@@ -1,4 +1,4 @@
-#include "platform/whpx/WhpxIoApic.h"
+#include "devices/isa/IoApic.h"
 
 #include "core/MsiController.h"
 
@@ -26,7 +26,7 @@ namespace {
 
 } // namespace
 
-WhpxIoApic::WhpxIoApic(MsiController& msiController)
+IoApic::IoApic(MsiController& msiController)
     : m_msiController(msiController)
 {
     // Redirection entries come out of reset masked.
@@ -34,7 +34,7 @@ WhpxIoApic::WhpxIoApic(MsiController& msiController)
         entry = 1ull << EntryMaskShift;
 }
 
-std::uint64_t WhpxIoApic::mmioRead(std::uint64_t offset, std::uint8_t)
+std::uint64_t IoApic::mmioRead(std::uint64_t offset, std::uint8_t)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     switch (offset) {
@@ -47,7 +47,7 @@ std::uint64_t WhpxIoApic::mmioRead(std::uint64_t offset, std::uint8_t)
     }
 }
 
-void WhpxIoApic::mmioWrite(std::uint64_t offset, std::uint8_t, std::uint64_t value)
+void IoApic::mmioWrite(std::uint64_t offset, std::uint8_t, std::uint64_t value)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto word = static_cast<std::uint32_t>(value);
@@ -63,7 +63,7 @@ void WhpxIoApic::mmioWrite(std::uint64_t offset, std::uint8_t, std::uint64_t val
     }
 }
 
-std::uint32_t WhpxIoApic::readRegister(std::uint8_t index) const
+std::uint32_t IoApic::readRegister(std::uint8_t index) const
 {
     switch (index) {
     case IoApicIdRegister:
@@ -87,7 +87,7 @@ std::uint32_t WhpxIoApic::readRegister(std::uint8_t index) const
     return 0;
 }
 
-void WhpxIoApic::writeRegister(std::uint8_t index, std::uint32_t value)
+void IoApic::writeRegister(std::uint8_t index, std::uint32_t value)
 {
     if (index == IoApicIdRegister) {
         m_id = static_cast<std::uint8_t>((value >> 24) & 0xf);
@@ -116,7 +116,7 @@ void WhpxIoApic::writeRegister(std::uint8_t index, std::uint32_t value)
     }
 }
 
-void WhpxIoApic::setIrqLine(std::uint8_t gsi, bool asserted)
+void IoApic::setIrqLine(std::uint8_t gsi, bool asserted)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (gsi >= RedirectionEntryCount)
@@ -142,7 +142,7 @@ void WhpxIoApic::setIrqLine(std::uint8_t gsi, bool asserted)
 // Clears the Remote IRR bit of every level-triggered entry whose vector matches
 // an EOI broadcast from the local APIC, and re-delivers if the line is still
 // held asserted (mirrors cloud-hypervisor's Ioapic::end_of_interrupt).
-void WhpxIoApic::endOfInterrupt(std::uint8_t vector)
+void IoApic::endOfInterrupt(std::uint8_t vector)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (std::uint8_t gsi = 0; gsi < RedirectionEntryCount; ++gsi) {
@@ -157,7 +157,7 @@ void WhpxIoApic::endOfInterrupt(std::uint8_t vector)
     }
 }
 
-void WhpxIoApic::deliver(std::uint8_t gsi)
+void IoApic::deliver(std::uint8_t gsi)
 {
     std::uint64_t& entry = m_redirectionTable[gsi];
     if ((entry >> EntryMaskShift) & 1)

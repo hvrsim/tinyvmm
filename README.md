@@ -1,8 +1,7 @@
 # tinyvmm
 
-A lightweight, cross-platform hypervisor written in C++20. It boots guests using
-the host's native virtualization stack — **KVM** on Linux and **WHPX** on Windows
-(in progress) — with a small, clearly layered codebase.
+A lightweight Linux/KVM hypervisor written in C++20, with a small, clearly
+layered codebase and a host-backend abstraction for future ports.
 
 ## Status
 
@@ -13,10 +12,10 @@ deliberately minimal, chipset-free substrate:
   VMM loads a PVH ELF, builds an e820 map, and enters 32-bit protected mode.
 - **virtio-blk** and **virtio-net** over modern virtio-pci with **MSI-X**
   interrupts (injected through KVM), PCI config via legacy I/O ports and **ECAM**,
-  a **16550 serial** console, an in-kernel KVM interrupt controller, and a
-  debug-exit device. The virtqueues support both the **split** and **packed**
-  layouts with `INDIRECT_DESC`, `EVENT_IDX`, `IN_ORDER`, `RING_RESET`, and
-  `NOTIFICATION_DATA`.
+  a **16550 serial** console, KVM's in-kernel local APIC plus userspace I/O APIC
+  and PIT emulation, and a debug-exit device. The virtqueues support both the
+  **split** and **packed** layouts with `INDIRECT_DESC`, `EVENT_IDX`, `IN_ORDER`,
+  `RING_RESET`, and `NOTIFICATION_DATA`.
 
 End to end, it runs cloud-hypervisor's **rust-hypervisor-firmware**, which
 enumerates the virtio-blk disk, parses the **GPT**, mounts the **FAT** EFI System
@@ -30,8 +29,7 @@ Partition, loads `\EFI\BOOT\BOOTX64.EFI`, and executes it — printing over seri
 EFI OK
 ```
 
-A PVH serial stub remains as the smallest smoke test. The **WHPX** (Windows)
-backend is scaffolded.
+A PVH serial stub remains as the smallest smoke test.
 
 ## Layout
 
@@ -40,10 +38,10 @@ backend is scaffolded.
   `PciDevice`/`PciConfigSpace`, the `Console`/`ConsoleStream`/`ConsoleHost`
   console abstraction, the PVH boot protocol and ELF loader).
 - `devices/` — device emulation: `char/Uart16550`/`DebugConsole`/`Cmos`,
-  `pci/PciHostBridge`, `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`,
-  `VirtioNet`, `debug/DebugExit`.
-- `platform/` — OS-specific backends (`kvm/`, `whpx/`, `null/`) selected at
-  configure time, plus the backend factory.
+  `isa/IoApic`/`Pit`, `pci/PciHostBridge`,
+  `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`/`VirtioNet`,
+  `debug/DebugExit`.
+- `platform/` — the Linux/KVM backend and backend factory.
 - `scripts/` — helpers to generate bootable test artifacts.
 
 ## Building
@@ -54,8 +52,8 @@ cmake --build build -j
 ./build/tinyvmm --help
 ```
 
-Requirements: a C++20 compiler (tested with g++ 15) and CMake >= 3.20. The KVM
-backend needs access to `/dev/kvm` (membership of the `kvm` group).
+Requirements: Linux, a C++20 compiler (tested with g++ 15), CMake >= 3.20, and
+access to `/dev/kvm` (membership of the `kvm` group).
 
 > On WSL, configure the build in a native (ext4) directory rather than under
 > `/mnt/...`, which can reject CMake's setup with `Operation not permitted`.

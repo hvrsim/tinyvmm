@@ -14,9 +14,7 @@
 #include <thread>
 #include <utility>
 
-#if !defined(_WIN32)
 #include <poll.h>
-#endif
 
 namespace tinyvmm {
 
@@ -109,10 +107,6 @@ namespace {
 
     void waitForReadableDescriptor(int descriptor)
     {
-#if defined(_WIN32)
-        static_cast<void>(descriptor);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-#else
         if (descriptor < 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return;
@@ -127,7 +121,6 @@ namespace {
         do {
             result = ::poll(&pollDescriptor, 1, 100);
         } while (result < 0 && errno == EINTR);
-#endif
     }
 
 } // namespace

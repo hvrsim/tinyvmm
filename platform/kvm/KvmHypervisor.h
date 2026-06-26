@@ -3,8 +3,8 @@
 #include "core/Hypervisor.h"
 #include "core/LegacyInterruptController.h"
 #include "core/MsiController.h"
-#include "platform/whpx/WhpxIoApic.h"
-#include "platform/whpx/WhpxPit.h"
+#include "devices/isa/IoApic.h"
+#include "devices/isa/Pit.h"
 
 #include <condition_variable>
 #include <cstddef>
@@ -47,8 +47,8 @@ private:
     std::uint32_t m_nextSlot { 0 };
     bool m_interruptControllerEnabled { false };
     bool m_devicesRegistered { false };
-    WhpxIoApic m_ioApic;
-    WhpxPit m_pit;
+    IoApic m_ioApic;
+    Pit m_pit;
 
     std::mutex m_interruptMutex;
     std::condition_variable m_interruptCondition;

@@ -13,9 +13,8 @@ class LegacyInterruptController;
 class MmioBus;
 class MsiController;
 
-// Abstract hardware-acceleration backend. Each platform (KVM, WHPX, ...) provides
-// a concrete implementation under platform/. The active backend is selected at
-// configure time and instantiated through createHostHypervisor().
+// Abstract hardware-acceleration backend. The core Machine depends only on this
+// interface, so host backends can be added without changing core code.
 class Hypervisor {
 public:
     virtual ~Hypervisor() = default;

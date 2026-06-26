@@ -2,22 +2,15 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <sys/stat.h>
-#else
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace tinyvmm {
 
@@ -28,51 +21,6 @@ namespace {
         return std::string(prefix) + ": " + std::strerror(errno);
     }
 
-#ifdef _WIN32
-    [[nodiscard]] bool isFifo(std::string_view)
-    {
-        return false;
-    }
-
-    [[nodiscard]] int openOutputFile(std::string_view path)
-    {
-        const std::string ownedPath(path);
-        int fd = ::_open(ownedPath.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
-        if (fd < 0)
-            throw std::runtime_error(errnoMessage(std::string("cannot open console log '") + ownedPath + "'"));
-        return fd;
-    }
-
-    [[nodiscard]] int openFifo(std::string_view path)
-    {
-        return openOutputFile(path);
-    }
-
-    [[nodiscard]] int stdoutDescriptor()
-    {
-        return ::_fileno(stdout);
-    }
-
-    [[nodiscard]] int stdinDescriptor()
-    {
-        return -1;
-    }
-
-    int closeDescriptor(int fd)
-    {
-        return ::_close(fd);
-    }
-
-    [[nodiscard]] bool descriptorIsTerminal(int)
-    {
-        return false;
-    }
-
-    [[nodiscard]] int writeDescriptor(int fd, const void* data, std::size_t size)
-    {
-        return ::_write(fd, data, static_cast<unsigned>(std::min<std::size_t>(size, UINT_MAX)));
-    }
-#else
     [[nodiscard]] bool isFifo(std::string_view path)
     {
         struct stat status {};
@@ -126,7 +74,6 @@ namespace {
     {
         return ::write(fd, data, size);
     }
-#endif
 
 } // namespace
 
@@ -189,9 +136,6 @@ std::size_t ConsoleStream::read(std::span<std::uint8_t> bytes)
     if (m_inputFd < 0 || m_inputClosed || bytes.empty())
         return 0;
 
-#ifdef _WIN32
-    return 0;
-#else
     // A non-blocking read guarded by a zero-timeout poll so we never stall the
     // event loop, even if a shared descriptor was drained by another reader
     // between readiness notification and this call.
@@ -219,7 +163,6 @@ std::size_t ConsoleStream::read(std::span<std::uint8_t> bytes)
         return 0;
     }
     return static_cast<std::size_t>(result);
-#endif
 }
 
 std::shared_ptr<ConsoleStream> ConsoleStreamRegistry::stdio()

@@ -3,45 +3,16 @@
 #include <stdexcept>
 #include <utility>
 
-#if defined(_WIN32)
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace tinyvmm {
 
 MappedFile::MappedFile(std::string_view path)
     : m_path(path)
 {
-#if defined(_WIN32)
-    HANDLE file = CreateFileA(m_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-        throw std::runtime_error("cannot open firmware file: " + m_path);
-
-    LARGE_INTEGER fileSize {};
-    if (!GetFileSizeEx(file, &fileSize) || fileSize.QuadPart == 0) {
-        CloseHandle(file);
-        throw std::runtime_error("cannot size firmware file: " + m_path);
-    }
-
-    HANDLE mapping = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    CloseHandle(file);
-    if (!mapping)
-        throw std::runtime_error("cannot map firmware file: " + m_path);
-
-    void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(mapping);
-    if (!view)
-        throw std::runtime_error("cannot map view of firmware file: " + m_path);
-
-    m_hostData = static_cast<std::uint8_t*>(view);
-    m_size = static_cast<std::size_t>(fileSize.QuadPart);
-#else
     int fd = ::open(m_path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         throw std::runtime_error("cannot open firmware file: " + m_path);
@@ -57,10 +28,9 @@ MappedFile::MappedFile(std::string_view path)
     ::close(fd);
     if (mapping == MAP_FAILED)
         throw std::runtime_error("cannot map firmware file: " + m_path);
-
     m_hostData = static_cast<std::uint8_t*>(mapping);
     m_size = static_cast<std::size_t>(status.st_size);
-#endif
+    m_size = static_cast<std::size_t>(status.st_size);
 }
 
 MappedFile::~MappedFile()
@@ -90,11 +60,7 @@ void MappedFile::release() noexcept
 {
     if (!m_hostData)
         return;
-#if defined(_WIN32)
-    UnmapViewOfFile(m_hostData);
-#else
     ::munmap(m_hostData, m_size);
-#endif
     m_hostData = nullptr;
 }
 

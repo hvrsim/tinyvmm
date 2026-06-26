@@ -8,8 +8,7 @@
 
 namespace tinyvmm {
 
-// Owns a contiguous block of host memory that backs the guest's physical RAM.
-// Allocation is platform-specific (mmap / VirtualAlloc) but the interface is not.
+// Owns a contiguous mmap-backed block of host memory for the guest's physical RAM.
 class GuestMemory {
 public:
     explicit GuestMemory(std::size_t sizeBytes);

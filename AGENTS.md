@@ -5,13 +5,14 @@ before making changes. Following these conventions is mandatory, not optional.
 
 ## What this project is
 
-tinyvmm is a lightweight, cross-platform hypervisor written in **C++20**. Its goal
-is to boot Linux ISOs and (eventually) Windows guests using the host's native
-virtualization stack:
+tinyvmm is a lightweight Linux/KVM hypervisor written in **C++20**. Its goal is
+to boot Linux ISOs using the host's native virtualization stack:
 
 - **Linux** -> KVM (`/dev/kvm`)
-- **Windows** -> WHPX (Windows Hypervisor Platform)
-- **Other** -> a null backend so the project still builds everywhere
+
+tinyvmm currently targets Linux only; configuring on any other operating system
+is a hard error. Keep the `Hypervisor` / `Vcpu` interfaces clean so another host
+backend can be added later without rewriting core code.
 
 It is intentionally small. Prefer a clean, well-factored core over breadth of
 features.
@@ -25,7 +26,7 @@ code in the folder that matches its responsibility — do not blur the boundarie
 |-------------|-------------------------------------------------------------|----------|
 | `core/`     | Core hypervisor model and the interfaces everything else implements | `core/main.cpp`, `core/Machine.cpp`, `core/Hypervisor.h`, `core/Vcpu.h`, `core/IoBus.cpp` |
 | `devices/`  | Device emulation (concrete `IoDevice` implementations)      | `devices/tty/DebugConsole.cpp` |
-| `platform/` | Operating-system-specific backends and the backend factory  | `platform/kvm/KvmVcpu.cpp`, `platform/whpx/WhpxHypervisor.cpp`, `platform/null/NullHypervisor.cpp` |
+| `platform/` | Operating-system-specific backends and the backend factory  | `platform/kvm/KvmHypervisor.cpp`, `platform/kvm/KvmVcpu.cpp` |
 
 Architectural rules:
 
@@ -34,9 +35,9 @@ Architectural rules:
   abstractions (e.g. `IoDevice`, `Hypervisor`, `Vcpu`, `IoBus`, `GuestMemory`)
   live in `core/`.
 - **Backends are interchangeable.** Anything OS-specific (syscalls, `ioctl`s,
-  Win32/WHPX calls, register/reset state) belongs in `platform/`. The selection
-  of a backend happens once, in `platform/Backend.cpp::createHostHypervisor()`,
-  guarded by `__linux__` / `_WIN32` / else.
+  register/reset state) belongs in `platform/`. The selection of a backend
+  happens once, in `platform/Backend.cpp::createHostHypervisor()`, guarded by
+  `__linux__` (any other target is a compile-time error).
 - **Includes are quoted and rooted at the repository.** Write
   `#include "core/Machine.h"`, never relative `../` paths.
 
@@ -51,8 +52,8 @@ cmake --build build -j        # build the single `tinyvmm` executable
 - Requires a C++20 compiler (tested with g++ 15) and CMake >= 3.20.
 - Each source folder contributes to one executable via `target_sources(tinyvmm ...)`.
 - Running the KVM backend needs access to `/dev/kvm` (membership of the `kvm`
-  group). WHPX requires Windows with the feature enabled.
-- **WSL note:** configuring CMake on a Windows-mounted drive (`/mnt/...`) can fail
+  group).
+- **WSL note:** configuring CMake on a drvfs-mounted path (`/mnt/...`) can fail
   with `Operation not permitted`. Use a build directory on a native (ext4) path,
   e.g. `cmake -S . -B ~/tinyvmm-build`.
 
@@ -80,8 +81,7 @@ on every change: `clang-format -i <files>`. clang-format does not enforce naming
 - Static data members / globals: `s_` / `g_` prefix.
 - Constants / `constexpr`: `UpperCamelCase` — `DebugConsole::Port`.
 - Enums are `enum class` with `UpperCamelCase` enumerators — `LogLevel::Warning`.
-- Acronyms keep their case inside CamelCase identifiers — `KvmVcpu`, `IoBus`,
-  `WhpxHypervisor`.
+- Acronyms keep their case inside CamelCase identifiers — `KvmVcpu`, `IoBus`.
 - Project namespace is `tinyvmm` (lowercase). All code lives inside it.
 
 **Filenames**
@@ -150,7 +150,7 @@ platform/kvm: dispatch trapped port I/O to the device bus
 
 ## Definition of done
 
-- Builds clean with `-Wall -Wextra -Wpedantic` (MSVC: `/W4`), zero warnings.
+- Builds clean with `-Wall -Wextra -Wpedantic`, zero warnings.
 - `clang-format` produces no diff.
 - New behavior is exercised (the PVH serial stub or Linux boot path must still work on KVM).
 - No `core/` -> `devices/` or `core/` -> `platform/` dependency was introduced.
