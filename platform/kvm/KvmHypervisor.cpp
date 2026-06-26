@@ -1,6 +1,8 @@
 #include "platform/kvm/KvmHypervisor.h"
 
+#include "core/IoBus.h"
 #include "core/MemoryRegion.h"
+#include "core/MmioBus.h"
 #include "platform/kvm/KvmVcpu.h"
 
 #include <fcntl.h>
@@ -9,6 +11,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <stdexcept>
 #include <system_error>
 #include <vector>
@@ -58,6 +61,11 @@ std::unique_ptr<Hypervisor> KvmHypervisor::create()
         ::close(kvmFd);
         throw std::runtime_error("KVM does not support KVM_CAP_SIGNAL_MSI");
     }
+    if (::ioctl(kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_SPLIT_IRQCHIP) <= 0) {
+        ::close(vmFd);
+        ::close(kvmFd);
+        throw std::runtime_error("KVM does not support KVM_CAP_SPLIT_IRQCHIP");
+    }
 
     return std::unique_ptr<Hypervisor>(new KvmHypervisor(kvmFd, vmFd, static_cast<std::size_t>(mmapSize)));
 }
@@ -66,11 +74,14 @@ KvmHypervisor::KvmHypervisor(int kvmFd, int vmFd, std::size_t vcpuMmapSize)
     : m_kvmFd(kvmFd)
     , m_vmFd(vmFd)
     , m_vcpuMmapSize(vcpuMmapSize)
+    , m_ioApic(*this)
+    , m_pit(*this)
 {
 }
 
 KvmHypervisor::~KvmHypervisor()
 {
+    m_pit.stop();
     if (m_vmFd >= 0)
         ::close(m_vmFd);
     if (m_kvmFd >= 0)
@@ -79,15 +90,15 @@ KvmHypervisor::~KvmHypervisor()
 
 void KvmHypervisor::createInterruptController()
 {
-    // In-kernel PIC + IOAPIC + LAPIC. Lets KVM deliver interrupts and handle
-    // HLT/APIC accesses without userspace involvement.
-    if (::ioctl(m_vmFd, KVM_CREATE_IRQCHIP, 0) < 0)
-        throwErrno("KVM_CREATE_IRQCHIP");
-
-    // In-kernel 8254 PIT, the legacy system timer the firmware programs.
-    kvm_pit_config pit {};
-    if (::ioctl(m_vmFd, KVM_CREATE_PIT2, &pit) < 0)
-        throwErrno("KVM_CREATE_PIT2");
+    // Split irqchip keeps KVM's in-kernel local APIC but leaves the I/O APIC and
+    // PIT in userspace. This mirrors cloud-hypervisor's split mode and lets KVM
+    // exercise the same custom PIT/IOAPIC path that WHPX needs.
+    kvm_enable_cap cap {};
+    cap.cap = KVM_CAP_SPLIT_IRQCHIP;
+    cap.args[0] = WhpxIoApic::RedirectionEntryCount;
+    if (::ioctl(m_vmFd, KVM_ENABLE_CAP, &cap) < 0)
+        throwErrno("KVM_ENABLE_CAP(KVM_CAP_SPLIT_IRQCHIP)");
+    m_interruptControllerEnabled = true;
 }
 
 void KvmHypervisor::mapMemory(const MemoryRegion& region)
@@ -120,17 +131,27 @@ void KvmHypervisor::signalMsi(std::uint64_t address, std::uint32_t data)
 
     if (::ioctl(m_vmFd, KVM_SIGNAL_MSI, &msi) < 0)
         throwErrno("KVM_SIGNAL_MSI");
+
+    {
+        std::lock_guard<std::mutex> lock(m_interruptMutex);
+        m_interruptPending = true;
+    }
+    m_interruptCondition.notify_one();
 }
 
 void KvmHypervisor::setIrqLine(std::uint8_t irq, bool asserted)
 {
-    kvm_irq_level level {
-        .irq = irq,
-        .level = asserted ? 1u : 0u,
-    };
+    // Match the ACPI MADT ISA source override: IRQ0 is wired to I/O APIC pin 2,
+    // while other ISA lines are identity-mapped.
+    const std::uint8_t gsi = (irq == 0) ? 2 : irq;
+    m_ioApic.setIrqLine(gsi, asserted);
+}
 
-    if (::ioctl(m_vmFd, KVM_IRQ_LINE, &level) < 0)
-        throwErrno("KVM_IRQ_LINE");
+void KvmHypervisor::waitForInterrupt()
+{
+    std::unique_lock<std::mutex> lock(m_interruptMutex);
+    m_interruptCondition.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_interruptPending; });
+    m_interruptPending = false;
 }
 
 // Copies the host-supported CPUID leaves into the vCPU. Without this the guest
@@ -145,6 +166,7 @@ void KvmHypervisor::configureCpuid(int vcpuFd)
 
     if (::ioctl(m_kvmFd, KVM_GET_SUPPORTED_CPUID, cpuid) < 0)
         throwErrno("KVM_GET_SUPPORTED_CPUID");
+
     if (::ioctl(vcpuFd, KVM_SET_CPUID2, cpuid) < 0)
         throwErrno("KVM_SET_CPUID2");
 }
@@ -157,7 +179,14 @@ std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus, MmioBus& mmioBus, 
 
     configureCpuid(vcpuFd);
 
-    return KvmVcpu::create(vcpuFd, m_vcpuMmapSize, ioBus, mmioBus, config);
+    if (m_interruptControllerEnabled && !m_devicesRegistered) {
+        mmioBus.registerDevice(WhpxIoApic::BaseAddress, WhpxIoApic::WindowSize, m_ioApic);
+        ioBus.registerDevice(WhpxPit::BasePort, WhpxPit::LastPort, m_pit);
+        ioBus.registerDevice(WhpxPit::SpeakerPort, WhpxPit::SpeakerPort, m_pit);
+        m_devicesRegistered = true;
+    }
+
+    return KvmVcpu::create(vcpuFd, m_vcpuMmapSize, ioBus, mmioBus, config, this);
 }
 
 } // namespace tinyvmm

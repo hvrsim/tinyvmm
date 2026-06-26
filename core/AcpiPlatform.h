@@ -5,8 +5,8 @@
 namespace tinyvmm {
 
 // I/O ports for the hardware-reduced ACPI power-management registers referenced
-// by the FADT (sleep control/status and reset). They are shared between the FADT
-// builder in core/ and the AcpiPm device under devices/.
+// by the FADT (sleep control/status, reset and PM timer). They are shared between
+// the FADT builder in core/ and the AcpiPm device under devices/.
 inline constexpr std::uint16_t AcpiPmSleepControlPort = 0x600;
 inline constexpr std::uint16_t AcpiPmSleepStatusPort = 0x601;
 inline constexpr std::uint16_t AcpiPmResetPort = 0x604;

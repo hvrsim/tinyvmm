@@ -172,14 +172,19 @@ namespace {
             destination[i] = static_cast<std::uint8_t>(value >> (8 * i));
     }
 
+    void writeIoGas(std::uint8_t* destination, std::uint16_t port, std::uint8_t bitWidth, std::uint8_t accessSize)
+    {
+        destination[0] = 1; // Address space: System I/O.
+        destination[1] = bitWidth;
+        destination[2] = 0; // Register bit offset.
+        destination[3] = accessSize;
+        putLeBytes(destination + 4, port, 8);
+    }
+
     // Writes a Generic Address Structure for an 8-bit System I/O register.
     void writeIoGas(std::uint8_t* destination, std::uint16_t port)
     {
-        destination[0] = 1; // Address space: System I/O.
-        destination[1] = 8; // Register bit width.
-        destination[2] = 0; // Register bit offset.
-        destination[3] = 1; // Access size: byte.
-        putLeBytes(destination + 4, port, 8);
+        writeIoGas(destination, port, 8, 1);
     }
 
     // Sets the checksum byte (offset 9) of a standard ACPI table built in place.
@@ -191,8 +196,10 @@ namespace {
 
     // A hardware-reduced ACPI 6.3 FADT (FACP), following cloud-hypervisor /
     // Firecracker: HW_REDUCED_ACPI, sleep control/status and reset registers, and
-    // X_DSDT pointing at the DSDT. IAPC_BOOT_ARCH leaves the CMOS RTC marked
-    // present so the guest binds its real-time clock.
+    // X_DSDT pointing at the DSDT. The PM timer is advertised in both legacy and
+    // extended FADT fields, as QEMU does, so Linux has a stable calibration clock.
+    // IAPC_BOOT_ARCH leaves the CMOS RTC marked present so the guest binds its
+    // real-time clock.
     std::array<std::uint8_t, 276> buildFadt()
     {
         std::array<std::uint8_t, 276> fadt {};
@@ -206,6 +213,8 @@ namespace {
         std::memcpy(f + 28, "TVMM", 4); // Creator ID.
         putLeBytes(f + 32, 1, 4); // Creator revision.
         putLeBytes(f + 40, AcpiDsdtAddress, 4); // DSDT (32-bit).
+        putLeBytes(f + 76, AcpiPmTimerPort, 4); // PM_TMR_BLK.
+        f[91] = 4; // PM_TMR_LEN.
         f[108] = 0x32; // RTC century register index.
         putLeBytes(f + 109, 0x0001, 2); // IAPC_BOOT_ARCH: legacy devices present, RTC present.
         putLeBytes(f + 112, (1u << 20) | (1u << 10), 4); // HW_REDUCED_ACPI | RESET_REG_SUP.
@@ -213,6 +222,7 @@ namespace {
         f[128] = AcpiPmResetValue; // RESET_VALUE.
         f[131] = 3; // FADT minor version (ACPI 6.3).
         putLeBytes(f + 140, AcpiDsdtAddress, 8); // X_DSDT.
+        writeIoGas(f + 208, AcpiPmTimerPort, 32, 3); // X_PM_TMR_BLK.
         writeIoGas(f + 244, AcpiPmSleepControlPort); // SLEEP_CONTROL_REG.
         writeIoGas(f + 256, AcpiPmSleepStatusPort); // SLEEP_STATUS_REG.
         std::memcpy(f + 268, "TINYVMM", 7); // Hypervisor Vendor Identity.

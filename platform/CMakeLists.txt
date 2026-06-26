@@ -5,12 +5,16 @@ target_sources(tinyvmm PRIVATE
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(tinyvmm PRIVATE
         kvm/KvmHypervisor.cpp
-        kvm/KvmVcpu.cpp)
+        kvm/KvmVcpu.cpp
+        whpx/WhpxIoApic.cpp
+        whpx/WhpxPit.cpp)
 elseif (WIN32)
     target_sources(tinyvmm PRIVATE
-        whpx/WhpxHypervisor.cpp)
-    # TODO: link WinHvPlatform once the WHPX backend is implemented.
+        whpx/WhpxHypervisor.cpp
+        whpx/WhpxVcpu.cpp
+        whpx/WhpxIoApic.cpp
+        whpx/WhpxPit.cpp)
+    target_link_libraries(tinyvmm PRIVATE WinHvPlatform WinHvEmulation)
 else()
-    target_sources(tinyvmm PRIVATE
-        null/NullHypervisor.cpp)
+    message(FATAL_ERROR "tinyvmm requires KVM (Linux) or WHPX (Windows); no backend for ${CMAKE_SYSTEM_NAME}")
 endif()

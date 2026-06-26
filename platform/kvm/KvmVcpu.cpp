@@ -3,6 +3,7 @@
 #include "core/GuestExit.h"
 #include "core/IoBus.h"
 #include "core/MmioBus.h"
+#include "platform/kvm/KvmHypervisor.h"
 
 #include <linux/kvm.h>
 #include <sys/ioctl.h>
@@ -46,10 +47,11 @@ namespace {
     constexpr std::uint64_t BootGdtStart = 0x500;
     constexpr std::uint64_t BootIdtStart = 0x520;
     constexpr std::size_t BootGdtBytes = 4 * sizeof(std::uint64_t);
+    constexpr std::uint64_t RflagsInterruptEnable = 1ull << 9;
 
 } // namespace
 
-std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config)
+std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config, KvmHypervisor* hypervisor)
 {
     void* mapping = ::mmap(nullptr, mmapSize, PROT_READ | PROT_WRITE, MAP_SHARED, vcpuFd, 0);
     if (mapping == MAP_FAILED) {
@@ -57,7 +59,7 @@ std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& i
         throwErrno("mmap(kvm_run)");
     }
 
-    std::unique_ptr<KvmVcpu> vcpu(new KvmVcpu(vcpuFd, mmapSize, static_cast<::kvm_run*>(mapping), ioBus, mmioBus));
+    std::unique_ptr<KvmVcpu> vcpu(new KvmVcpu(vcpuFd, mmapSize, static_cast<::kvm_run*>(mapping), ioBus, mmioBus, hypervisor));
 
     switch (config.bootMode) {
     case CpuBootMode::FlatRealMode:
@@ -75,12 +77,13 @@ std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& i
     return vcpu;
 }
 
-KvmVcpu::KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus)
+KvmVcpu::KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus, KvmHypervisor* hypervisor)
     : m_vcpuFd(vcpuFd)
     , m_mmapSize(mmapSize)
     , m_run(run)
     , m_ioBus(ioBus)
     , m_mmioBus(mmioBus)
+    , m_hypervisor(hypervisor)
 {
 }
 
@@ -179,6 +182,14 @@ std::uint64_t KvmVcpu::instructionPointer() const
     return regs.rip;
 }
 
+bool KvmVcpu::interruptsEnabled() const
+{
+    kvm_regs regs {};
+    if (::ioctl(m_vcpuFd, KVM_GET_REGS, &regs) < 0)
+        return false;
+    return (regs.rflags & RflagsInterruptEnable) != 0;
+}
+
 void KvmVcpu::run()
 {
     try {
@@ -238,7 +249,14 @@ void KvmVcpu::run()
                 break;
             }
             case KVM_EXIT_HLT:
-                return;
+                if (!m_hypervisor || !interruptsEnabled())
+                    return;
+                m_hypervisor->waitForInterrupt();
+                break;
+            case KVM_EXIT_IOAPIC_EOI:
+                if (m_hypervisor)
+                    m_hypervisor->endOfInterrupt(m_run->eoi.vector);
+                break;
             case KVM_EXIT_SHUTDOWN:
                 throw std::runtime_error("guest entered shutdown state (triple fault) at rip "
                     + std::to_string(instructionPointer()));
