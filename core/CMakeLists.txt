@@ -4,6 +4,8 @@ target_sources(tinyvmm PRIVATE
     acpi/Aml.cpp
     acpi/AcpiPm.cpp
     acpi/AcpiTables.cpp
+    block/BlockPool.cpp
+    block/FileBlockDevice.cpp
     Console.cpp
     ConsoleStream.cpp
     ConsoleHost.cpp

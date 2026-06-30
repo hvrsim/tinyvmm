@@ -10,24 +10,21 @@ deliberately minimal, chipset-free substrate:
 
 - **PVH direct boot** (Xen `hvm_start_info`) — no `fw_cfg`, no legacy BIOS. The
   VMM loads a PVH ELF, builds an e820 map, and enters 32-bit protected mode.
-- **virtio-blk** and **virtio-net** over modern virtio-pci with **MSI-X**
+- **virtio-scsi** and **virtio-net** over modern virtio-pci with **MSI-X**
   interrupts (injected through KVM), PCI config via legacy I/O ports and **ECAM**,
   a **16550 serial** console, KVM's in-kernel local APIC plus userspace I/O APIC
   and PIT emulation, and a debug-exit device. The virtqueues support both the
   **split** and **packed** layouts with `INDIRECT_DESC`, `EVENT_IDX`, `IN_ORDER`,
   `RING_RESET`, and `NOTIFICATION_DATA`.
+- A **queue-per-core** virtio transport (one request virtqueue per guest CPU,
+  serviced in parallel) feeding a **multithreaded block storage layer**
+  (`core/block`): disk transfers are dispatched to a thread pool and run off the
+  vCPU threads, across all cores at once, straight in and out of guest memory.
 
-End to end, it runs cloud-hypervisor's **rust-hypervisor-firmware**, which
-enumerates the virtio-blk disk, parses the **GPT**, mounts the **FAT** EFI System
-Partition, loads `\EFI\BOOT\BOOTX64.EFI`, and executes it — printing over serial:
-
-```
-[INFO] Booting with PVH Boot Protocol
-[INFO] Virtio block device configured. Capacity: 102400 sectors
-[INFO] Found EFI partition
-[INFO] Found bootloader: \EFI\BOOT\BOOTX64.EFI
-EFI OK
-```
+End to end, it boots a stock Linux PVH kernel that enumerates the virtio-scsi
+HBA, attaches the SCSI disk, and mounts its root filesystem over the serial
+console. Disks are raw images by default; an `.iso` is attached as a read-only
+2048-byte-block disk and can be mounted with `mount -t iso9660`.
 
 A PVH serial stub remains as the smallest smoke test.
 
@@ -36,11 +33,12 @@ A PVH serial stub remains as the smallest smoke test.
 - `core/` — hypervisor model and interfaces (`Machine`, `Hypervisor`, `Vcpu`,
   `GuestMemory`, `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`,
   `PciDevice`/`PciConfigSpace`, the `Console`/`ConsoleStream`/`ConsoleHost`
-  console abstraction, `acpi/` table generation, the PVH boot protocol and ELF
-  loader).
+  console abstraction, the `block/` storage layer (`BlockDevice`,
+  `FileBlockDevice`, `BlockPool`), `acpi/` table generation, the PVH boot
+  protocol and ELF loader).
 - `devices/` — device emulation: `char/Uart16550`/`Cmos`,
   `isa/I8042Controller`, `pci/PciHostBridge`,
-  `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`/`VirtioNet`,
+  `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioScsi`/`VirtioNet`,
   `debug/DebugExit`.
 - `platform/` — the Linux/KVM backend and backend factory.
 - `scripts/` — helpers to generate bootable test artifacts.
@@ -60,6 +58,12 @@ access to `/dev/kvm` (membership of the `kvm` group).
 > `/mnt/...`, which can reject CMake's setup with `Operation not permitted`.
 
 ## Booting firmware / a UEFI app over serial
+
+> Storage is now exposed as **virtio-scsi**. `rust-hypervisor-firmware` speaks
+> only virtio-blk, so it no longer enumerates the boot disk; use a virtio-scsi
+> aware payload (a Linux PVH kernel, or an EDK2/OVMF build that includes
+> `VirtioScsiDxe`). The firmware-loading and disk-building mechanics below are
+> otherwise unchanged.
 
 ```sh
 # Build a GPT disk whose EFI System Partition holds a tiny BOOTX64.EFI.
@@ -171,15 +175,16 @@ login prompt.
 
 `tinyvmm` reads `config.ini` in the current directory by default, or a path
 passed with `--config`. Relative paths inside the INI are resolved relative to
-the config file. `[disk]` or `[disk.N]` sections attach virtio-blk devices in
-file order, and `[serial.0]` through `[serial.3]` map to the standard x86 COM
-ports. The optional `[net]` section attaches a virtio-net PCI function to an
-existing Linux TAP interface, with `mac-address = "xx:xx:xx:xx:xx:xx"`
-overriding the default MAC address. `[logging]` accepts `enabled`, `output`, and
-`level` (`info`, `warn`, or `error`) and uses the same `stdio`/path output model
-as serial devices. Enabled serial ports and logging must each use a unique
-output. `boot.cmdline` can be either raw kernel command-line text or a path to a
-text file.
+the config file. `[disk]` or `[disk.N]` sections attach virtio-scsi disks in
+file order (one SCSI target per PCI function); a `.iso` filepath is presented
+read-only with 2048-byte blocks regardless of the `read-only` key. `[serial.0]`
+through `[serial.3]` map to the standard x86 COM ports. The optional `[net]`
+section attaches a virtio-net PCI function to an existing Linux TAP interface,
+with `mac-address = "xx:xx:xx:xx:xx:xx"` overriding the default MAC address.
+`[logging]` accepts `enabled`, `output`, and `level` (`info`, `warn`, or
+`error`) and uses the same `stdio`/path output model as serial devices. Enabled
+serial ports and logging must each use a unique output. `boot.cmdline` can be
+either raw kernel command-line text or a path to a text file.
 
 ## Contributing
 

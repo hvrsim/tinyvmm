@@ -5,8 +5,10 @@
 #   tinyvmm --kernel hypervisor-fw --disk boot.img
 #
 # where hypervisor-fw is a PVH firmware (e.g. cloud-hypervisor's rust-hypervisor-
-# firmware). The firmware enumerates the virtio-blk device, reads the GPT, mounts
+# firmware). The firmware enumerates the storage device, reads the GPT, mounts
 # the ESP, loads BOOTX64.EFI and runs it, which prints "EFI OK" over serial.
+# Note: tinyvmm now exposes disks as virtio-scsi, so a virtio-blk-only firmware
+# will not find this image; use a virtio-scsi-aware payload.
 #
 # Requires: dosfstools (mkfs.fat), mtools (mmd/mcopy), gdisk (sgdisk), python3.
 set -euo pipefail

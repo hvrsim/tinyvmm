@@ -30,6 +30,33 @@ namespace {
     constexpr std::uint64_t QueueDevice = 0x30;
     constexpr std::uint64_t QueueReset = 0x3a; // VIRTIO_F_RING_RESET.
 
+    // Common-config registers that mutate the selected queue's ring state and so
+    // are guarded by that queue's lock instead of the transport lock.
+    [[nodiscard]] bool isQueueRegister(std::uint64_t offset)
+    {
+        switch (offset) {
+        case QueueSize:
+        case QueueEnable:
+        case QueueNotifyOff:
+        case QueueReset:
+        case QueueDesc:
+        case QueueDesc + 4:
+        case QueueDriver:
+        case QueueDriver + 4:
+        case QueueDevice:
+        case QueueDevice + 4:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // Common-config registers that touch interrupt-plane state.
+    [[nodiscard]] bool isIrqRegister(std::uint64_t offset)
+    {
+        return offset == MsixConfig || offset == QueueMsixVector;
+    }
+
     void putLe32(std::span<std::uint8_t> bytes, std::size_t offset, std::uint32_t value)
     {
         bytes[offset] = static_cast<std::uint8_t>(value);
@@ -63,7 +90,8 @@ namespace {
 } // namespace
 
 VirtioPciDevice::VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<std::uint8_t> guestRam, MsiController* msi)
-    : m_configSpace(PciVendorId, static_cast<std::uint16_t>(ModernDeviceIdBase + config.virtioDeviceId))
+    : m_guestRam(guestRam)
+    , m_configSpace(PciVendorId, static_cast<std::uint16_t>(ModernDeviceIdBase + config.virtioDeviceId))
     , m_msi(msi)
     , m_deviceFeatures(config.deviceFeatures | VirtioFeature::ModernRing)
 {
@@ -89,8 +117,11 @@ VirtioPciDevice::VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<
     m_configSpace.addMsixCapability(m_msixTableSize, ModernBarIndex, MsixTableOffset, MsixPbaOffset);
 
     m_queues.reserve(config.queueCount);
-    for (std::uint16_t i = 0; i < config.queueCount; ++i)
+    m_queueLocks.reserve(config.queueCount);
+    for (std::uint16_t i = 0; i < config.queueCount; ++i) {
         m_queues.emplace_back(guestRam, config.queueSize);
+        m_queueLocks.push_back(std::make_unique<std::mutex>());
+    }
 }
 
 std::uint32_t VirtioPciDevice::configRead(std::uint16_t offset, std::uint8_t size)
@@ -104,10 +135,12 @@ void VirtioPciDevice::configWrite(std::uint16_t offset, std::uint8_t size, std::
     std::lock_guard lock(m_transportMutex);
     const bool wasFunctionMasked = m_configSpace.msixFunctionMasked();
     m_configSpace.write(offset, size, value);
+    refreshMsixState();
 
     // Clearing the MSI-X function mask must replay any interrupts that were
     // pended (in the PBA) while the whole function was masked.
     if (wasFunctionMasked && !m_configSpace.msixFunctionMasked()) {
+        std::lock_guard irq(m_irqMutex);
         for (std::uint16_t vector = 0; vector < m_msixTableSize; ++vector)
             deliverPending(vector);
     }
@@ -145,18 +178,22 @@ bool VirtioPciDevice::busMasterEnabled() const
 
 std::uint64_t VirtioPciDevice::mmioRead(std::uint64_t offset, std::uint8_t size)
 {
-    std::lock_guard lock(m_transportMutex);
     if (offset < NotifyOffset)
         return commonRead(offset - CommonCfgOffset, size);
     if (offset >= IsrOffset && offset < DeviceCfgOffset) {
+        std::lock_guard irq(m_irqMutex);
         const std::uint8_t status = m_isrStatus;
         m_isrStatus = 0;
         return status;
     }
-    if (offset >= MsixTableOffset && offset < MsixPbaOffset)
+    if (offset >= MsixTableOffset && offset < MsixPbaOffset) {
+        std::lock_guard irq(m_irqMutex);
         return msixTableRead(offset - MsixTableOffset, size);
-    if (offset >= MsixPbaOffset && offset < MsixPbaOffset + m_msixPba.size())
+    }
+    if (offset >= MsixPbaOffset && offset < MsixPbaOffset + m_msixPba.size()) {
+        std::lock_guard irq(m_irqMutex);
         return pbaRead(offset - MsixPbaOffset, size);
+    }
     if (offset >= DeviceCfgOffset && offset < MsixTableOffset)
         return deviceConfigRead(offset - DeviceCfgOffset, size);
     return 0;
@@ -164,7 +201,6 @@ std::uint64_t VirtioPciDevice::mmioRead(std::uint64_t offset, std::uint8_t size)
 
 void VirtioPciDevice::mmioWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value)
 {
-    std::lock_guard lock(m_transportMutex);
     if (offset < NotifyOffset) {
         commonWrite(offset - CommonCfgOffset, size, value);
         return;
@@ -173,21 +209,28 @@ void VirtioPciDevice::mmioWrite(std::uint64_t offset, std::uint8_t size, std::ui
     if (offset >= NotifyOffset && offset < IsrOffset) {
         // With VIRTIO_F_NOTIFICATION_DATA the driver packs (vqn, next_off,
         // next_wrap) into the notification; the low 16 bits are always the
-        // virtqueue index. The device signals completion itself, so no
-        // unconditional interrupt is raised here.
-        const auto queueIndex = static_cast<std::uint16_t>(value & 0xffff);
-        if (queueIndex < m_queues.size())
-            processQueue(queueIndex, m_queues[queueIndex]);
+        // virtqueue index. Processing happens off the transport lock so different
+        // queues are serviced in parallel.
+        kickQueue(static_cast<std::uint16_t>(value & 0xffff));
         return;
     }
 
     if (offset >= MsixTableOffset && offset < MsixPbaOffset) {
+        std::lock_guard irq(m_irqMutex);
         msixTableWrite(offset - MsixTableOffset, size, value);
         return;
     }
 
     if (offset >= DeviceCfgOffset && offset < MsixTableOffset)
         deviceConfigWrite(offset - DeviceCfgOffset, size, value);
+}
+
+void VirtioPciDevice::kickQueue(std::uint16_t queueIndex)
+{
+    if (queueIndex >= m_queues.size())
+        return;
+    std::lock_guard queueLock(*m_queueLocks[queueIndex]);
+    processQueue(queueIndex, m_queues[queueIndex]);
 }
 
 void VirtioPciDevice::deviceConfigWrite(std::uint64_t, std::uint8_t, std::uint64_t)
@@ -202,8 +245,23 @@ void VirtioPciDevice::resetQueue(std::uint16_t)
 {
 }
 
+std::unique_lock<std::mutex> VirtioPciDevice::lockSelectedQueue() const
+{
+    if (m_queueSelect < m_queueLocks.size())
+        return std::unique_lock(*m_queueLocks[m_queueSelect]);
+    return {};
+}
+
 std::uint64_t VirtioPciDevice::commonRead(std::uint64_t offset, std::uint8_t size) const
 {
+    std::lock_guard transport(m_transportMutex);
+    std::unique_lock<std::mutex> queueLock;
+    std::unique_lock<std::mutex> irqLock;
+    if (isQueueRegister(offset))
+        queueLock = lockSelectedQueue();
+    else if (isIrqRegister(offset))
+        irqLock = std::unique_lock(m_irqMutex);
+
     const VirtQueue* queue = selectedQueue();
 
     switch (offset) {
@@ -270,6 +328,14 @@ std::uint64_t VirtioPciDevice::commonRead(std::uint64_t offset, std::uint8_t siz
 
 void VirtioPciDevice::commonWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value)
 {
+    std::lock_guard transport(m_transportMutex);
+    std::unique_lock<std::mutex> queueLock;
+    std::unique_lock<std::mutex> irqLock;
+    if (isQueueRegister(offset))
+        queueLock = lockSelectedQueue();
+    else if (isIrqRegister(offset))
+        irqLock = std::unique_lock(m_irqMutex);
+
     VirtQueue* queue = selectedQueue();
     const auto low32 = static_cast<std::uint64_t>(static_cast<std::uint32_t>(value));
 
@@ -374,12 +440,26 @@ void VirtioPciDevice::resetTransport()
     m_driverFeatureSelect = 0;
     m_deviceFeatureSelect = 0;
     m_queueSelect = 0;
-    m_isrStatus = 0;
-    m_configVector = NoMsixVector;
-    std::fill(m_queueVectors.begin(), m_queueVectors.end(), NoMsixVector);
-    for (auto& queue : m_queues)
-        queue.reset();
+
+    for (std::size_t i = 0; i < m_queues.size(); ++i) {
+        std::lock_guard queueLock(*m_queueLocks[i]);
+        m_queues[i].reset();
+    }
+
+    {
+        std::lock_guard irq(m_irqMutex);
+        m_isrStatus = 0;
+        m_configVector = NoMsixVector;
+        std::fill(m_queueVectors.begin(), m_queueVectors.end(), NoMsixVector);
+    }
+
     resetDevice();
+}
+
+void VirtioPciDevice::refreshMsixState()
+{
+    m_msixEnabled.store(m_configSpace.msixEnabled(), std::memory_order_release);
+    m_msixFunctionMasked.store(m_configSpace.msixFunctionMasked(), std::memory_order_release);
 }
 
 std::uint64_t VirtioPciDevice::msixTableRead(std::uint64_t offset, std::uint8_t size) const
@@ -441,43 +521,77 @@ void VirtioPciDevice::raiseQueueInterrupt(std::uint16_t queueIndex)
     if (queueIndex >= m_queues.size())
         return;
 
-    // The queue applies EVENT_IDX / suppression and tells us whether the used
-    // entries added since the last signal actually warrant an interrupt, so this
-    // can be called unconditionally after processing a queue.
+    // Called with the queue's lock held (from processQueue). The queue applies
+    // EVENT_IDX / suppression and tells us whether the used entries added since the
+    // last signal warrant an interrupt.
     if (!m_queues[queueIndex].shouldInterrupt())
         return;
-
-    m_isrStatus |= 0x1; // Queue interrupt bit, for the INTx/ISR fallback path.
-    if (queueIndex < m_queueVectors.size())
-        deliverInterrupt(m_queueVectors[queueIndex]);
+    deliverQueueInterrupt(queueIndex);
 }
 
-void VirtioPciDevice::deliverInterrupt(std::uint16_t vector)
+void VirtioPciDevice::completeRequest(std::uint16_t queueIndex, const VirtQueueRequest& request, std::uint32_t length)
 {
-    if (!m_msi || !m_configSpace.msixEnabled())
-        return;
-    if (vector == NoMsixVector || vector >= m_msixTableSize)
+    if (queueIndex >= m_queues.size())
         return;
 
-    if (m_configSpace.msixFunctionMasked() || msixVectorMasked(vector)) {
+    std::lock_guard queueLock(*m_queueLocks[queueIndex]);
+    m_queues[queueIndex].pushUsed(request, length);
+    if (m_queues[queueIndex].shouldInterrupt())
+        deliverQueueInterrupt(queueIndex);
+}
+
+void VirtioPciDevice::deliverQueueInterrupt(std::uint16_t queueIndex)
+{
+    // Hot completion path: decide (and pend, if masked) under the irq lock, but
+    // issue the KVM_SIGNAL_MSI ioctl after releasing it, so completions on
+    // different queues inject their interrupts in parallel instead of serialising.
+    std::optional<MsiMessage> message;
+    {
+        std::lock_guard irq(m_irqMutex);
+        m_isrStatus |= 0x1; // Queue interrupt bit, for the INTx/ISR fallback path.
+        if (queueIndex < m_queueVectors.size())
+            message = prepareInterrupt(m_queueVectors[queueIndex]);
+    }
+    if (message)
+        m_msi->signalMsi(message->address, message->data);
+}
+
+std::optional<VirtioPciDevice::MsiMessage> VirtioPciDevice::prepareInterrupt(std::uint16_t vector)
+{
+    if (!m_msi || !m_msixEnabled.load(std::memory_order_acquire))
+        return std::nullopt;
+    if (vector == NoMsixVector || vector >= m_msixTableSize)
+        return std::nullopt;
+
+    if (m_msixFunctionMasked.load(std::memory_order_acquire) || msixVectorMasked(vector)) {
         const std::size_t byte = vector / 8;
         if (byte < m_msixPba.size())
             m_msixPba[byte] |= static_cast<std::uint8_t>(1u << (vector % 8));
-        return;
+        return std::nullopt;
     }
 
     const std::uint64_t address = msixEntryDword(vector, 0)
         | (static_cast<std::uint64_t>(msixEntryDword(vector, 1)) << 32);
-    m_msi->signalMsi(address, msixEntryDword(vector, 2));
+    return MsiMessage { address, msixEntryDword(vector, 2) };
+}
+
+void VirtioPciDevice::deliverInterrupt(std::uint16_t vector)
+{
+    // Used by the rare unmask-replay path, which already holds m_irqMutex; the
+    // signal is issued under the lock since it is not performance-critical.
+    if (std::optional<MsiMessage> message = prepareInterrupt(vector))
+        m_msi->signalMsi(message->address, message->data);
 }
 
 // Delivers a previously pended (PBA) interrupt for a vector that has just become
-// deliverable, i.e. after a per-vector or function-level unmask.
+// deliverable, i.e. after a per-vector or function-level unmask. The irq lock is
+// held by the caller.
 void VirtioPciDevice::deliverPending(std::uint16_t vector)
 {
     if (vector >= m_msixTableSize)
         return;
-    if (!m_configSpace.msixEnabled() || m_configSpace.msixFunctionMasked() || msixVectorMasked(vector))
+    if (!m_msixEnabled.load(std::memory_order_acquire) || m_msixFunctionMasked.load(std::memory_order_acquire)
+        || msixVectorMasked(vector))
         return;
 
     const std::size_t byte = vector / 8;

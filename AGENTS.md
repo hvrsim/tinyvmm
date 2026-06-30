@@ -25,7 +25,7 @@ code in the folder that matches its responsibility — do not blur the boundarie
 | Folder      | Responsibility                                              | Examples |
 |-------------|-------------------------------------------------------------|----------|
 | `core/`     | Core hypervisor model and the interfaces everything else implements | `core/main.cpp`, `core/Machine.cpp`, `core/Hypervisor.h`, `core/Vcpu.h`, `core/IoBus.cpp` |
-| `devices/`  | Device emulation (concrete `IoDevice` implementations)      | `devices/tty/DebugConsole.cpp` |
+| `devices/`  | Device emulation (concrete `IoDevice` implementations)      | `devices/char/Uart16550.cpp`, `devices/virtio/VirtioScsi.cpp` |
 | `platform/` | Operating-system-specific backends and the backend factory  | `platform/kvm/KvmHypervisor.cpp`, `platform/kvm/KvmVcpu.cpp` |
 
 Architectural rules:
@@ -79,14 +79,14 @@ on every change: `clang-format -i <files>`. clang-format does not enforce naming
 - Functions and variables: `lowerCamelCase` — `createVcpu`, `guestBase`.
 - Member variables: `m_` prefix — `m_vcpuFd`, `m_ioBus`.
 - Static data members / globals: `s_` / `g_` prefix.
-- Constants / `constexpr`: `UpperCamelCase` — `DebugConsole::Port`.
+- Constants / `constexpr`: `UpperCamelCase` — `Uart16550::Com1Base`.
 - Enums are `enum class` with `UpperCamelCase` enumerators — `LogLevel::Warning`.
 - Acronyms keep their case inside CamelCase identifiers — `KvmVcpu`, `IoBus`.
 - Project namespace is `tinyvmm` (lowercase). All code lives inside it.
 
 **Filenames**
-- WebKit CamelCase, named after the primary type in the file: class `DebugConsole`
-  lives in `DebugConsole.h` / `DebugConsole.cpp`.
+- WebKit CamelCase, named after the primary type in the file: class `Uart16550`
+  lives in `Uart16550.h` / `Uart16550.cpp`.
 - The **only** exception is the entry point: `core/main.cpp` stays lowercase.
 
 **Practices (ISO C++ Core Guidelines)**

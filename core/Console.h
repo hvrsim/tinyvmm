@@ -9,16 +9,15 @@
 
 namespace tinyvmm {
 
-// Base class for guest character consoles (the debug port and the 16550 UART).
-// It owns the host-side byte streams so a device only has to call
-// write()/writeByte() to emit guest output, and overrides receive() to consume
-// host input. The host file descriptors, the input event loop, and the terminal
-// handling all live in core (ConsoleStream / ConsoleHost) — device models never
-// spawn threads or poll descriptors themselves.
+// Base class for guest character consoles (the 16550 UART). It owns the
+// host-side byte streams so a device only has to call write()/writeByte() to
+// emit guest output, and overrides receive() to consume host input. The host
+// file descriptors, the input event loop, and the terminal handling all live in
+// core (ConsoleStream / ConsoleHost) — device models never spawn threads or poll
+// descriptors themselves.
 //
 // Output is fanned out to every bound stream. Input is only ever pulled from a
-// single readable stream and only for consoles that opted in (acceptsInput);
-// a write-only console such as the debug port never claims an input source.
+// single readable stream and only for consoles that opted in (acceptsInput).
 class Console {
 public:
     virtual ~Console() = default;

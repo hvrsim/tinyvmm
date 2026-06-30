@@ -146,6 +146,7 @@ VirtioNet::~VirtioNet()
 
 std::uint64_t VirtioNet::deviceConfigRead(std::uint64_t offset, std::uint8_t size) const
 {
+    std::lock_guard lock(m_mutex);
     std::array<std::uint8_t, 12> config {};
     std::copy(m_mac.begin(), m_mac.end(), config.begin());
     config[6] = static_cast<std::uint8_t>(LinkStatusUp);
@@ -169,6 +170,7 @@ void VirtioNet::deviceConfigWrite(std::uint64_t offset, std::uint8_t size, std::
     if (offset >= 6)
         return;
 
+    std::lock_guard lock(m_mutex);
     const std::uint64_t end = std::min<std::uint64_t>(offset + size, m_mac.size());
     for (std::uint64_t byteOffset = offset; byteOffset < end; ++byteOffset)
         m_mac[byteOffset] = static_cast<std::uint8_t>(value >> ((byteOffset - offset) * 8));
@@ -219,17 +221,16 @@ void VirtioNet::receiveLoop()
                 break;
 
             madeProgress = true;
-            {
-                std::lock_guard transportLock(transportMutex());
+            withQueue(static_cast<std::uint16_t>(QueueIndex::Receive), [&] {
                 std::lock_guard lock(m_mutex);
                 if (m_pendingFrames.size() >= MaxPendingFrames) {
                     ++m_rxDropped;
-                    continue;
+                    return;
                 }
                 m_pendingFrames.emplace_back(packet.begin(), packet.begin() + static_cast<std::ptrdiff_t>(size));
                 flushReceiveQueue();
                 raiseQueueInterrupt(static_cast<std::uint16_t>(QueueIndex::Receive));
-            }
+            });
         }
 
         if (!madeProgress)

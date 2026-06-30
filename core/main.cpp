@@ -7,13 +7,15 @@
 #include "core/SerialPort.h"
 #include "core/acpi/AcpiPlatform.h"
 #include "core/acpi/AcpiPm.h"
+#include "core/block/BlockPool.h"
+#include "core/block/FileBlockDevice.h"
 #include "devices/char/Cmos.h"
 #include "devices/char/Uart16550.h"
 #include "devices/debug/DebugExit.h"
 #include "devices/isa/I8042Controller.h"
 #include "devices/pci/PciHostBridge.h"
-#include "devices/virtio/VirtioBlk.h"
 #include "devices/virtio/VirtioNet.h"
+#include "devices/virtio/VirtioScsi.h"
 
 #include <algorithm>
 #include <array>
@@ -49,6 +51,7 @@ enum class BootKind {
 struct DiskConfig {
     std::string path;
     bool readOnly { false };
+    bool cdrom { false };
 };
 
 struct SerialConfig {
@@ -130,7 +133,7 @@ void printUsage(std::string_view program)
     logInfo("  [boot]: kernel=<PVH kernel>, initrd=<path>, cmdline=<path-or-raw-text>");
     logInfo("  [serial.N]: enabled=<true|false>, output=<stdio|path>");
     logInfo("  [logging]: enabled=<true|false>, output=<stdio|path>, level=<info|warn|error>");
-    logInfo("  [disk]/[disk.N]: filepath=<raw image>, read-only=<true|false>");
+    logInfo("  [disk]/[disk.N]: filepath=<raw image or .iso>, read-only=<true|false> (ISO images are always read-only)");
 }
 
 [[nodiscard]] std::string linePrefix(std::size_t line)
@@ -376,6 +379,11 @@ void parseNetworkSection(ConfigParseState& state, const IniFile::Section& sectio
     state.config.network = network;
 }
 
+[[nodiscard]] bool isIsoPath(const std::string& path)
+{
+    return toLower(std::filesystem::path(path).extension().string()) == ".iso";
+}
+
 void parseDiskSection(ConfigParseState& state, const IniFile::Section& section, const std::filesystem::path& configDirectory)
 {
     validateSectionKeys(section, { "filepath", "read-only" });
@@ -387,6 +395,11 @@ void parseDiskSection(ConfigParseState& state, const IniFile::Section& section, 
         disk.readOnly = parseBool(entry->value, "disk.read-only");
     if (disk.path.empty())
         throw std::invalid_argument("[" + section.name + "] requires filepath");
+
+    // ISO images are optical media: present them read-only with 2048-byte blocks.
+    disk.cdrom = isIsoPath(disk.path);
+    if (disk.cdrom)
+        disk.readOnly = true;
 
     state.config.disks.push_back(std::move(disk));
 }
@@ -714,10 +727,19 @@ int runVirtualMachine(VmConfig config)
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
 
     std::uint8_t nextPciDevice = 1;
-    std::vector<std::unique_ptr<VirtioBlk>> disks;
+
+    // One request virtqueue per guest CPU lets the guest spread I/O across cores;
+    // every disk shares the BlockPool that runs the actual transfers in parallel.
+    BlockPool blockPool;
+    const auto requestQueues = static_cast<std::uint16_t>(std::max<std::uint32_t>(config.machine.cpuCount, 1));
+
+    std::vector<std::unique_ptr<VirtioScsi>> disks;
     disks.reserve(config.disks.size());
     for (const DiskConfig& diskConfig : config.disks) {
-        auto disk = std::make_unique<VirtioBlk>(diskConfig.path, diskConfig.readOnly, machine.guestRam(), machine.msiController());
+        const std::uint32_t blockSize = diskConfig.cdrom ? 2048 : 512;
+        auto backing = std::make_unique<FileBlockDevice>(diskConfig.path, diskConfig.readOnly, blockSize);
+        auto disk = std::make_unique<VirtioScsi>(std::move(backing), blockPool, requestQueues, diskConfig.cdrom,
+            machine.guestRam(), machine.msiController());
         pciHostBridge.addDevice(0, allocatePciDevice(nextPciDevice), 0, *disk);
         disks.push_back(std::move(disk));
     }
@@ -728,6 +750,13 @@ int runVirtualMachine(VmConfig config)
             createTapNetworkBackend(config.network.tapName), machine.guestRam(), machine.msiController(), config.network.mac);
         pciHostBridge.addDevice(0, allocatePciDevice(nextPciDevice), 0, *net);
     }
+
+    // Drain outstanding disk I/O before the devices (and their backing files) are
+    // torn down, so no BlockPool completion outlives them.
+    struct PoolGuard {
+        BlockPool& pool;
+        ~PoolGuard() { pool.drain(); }
+    } poolGuard { blockPool };
 
     const std::string_view bootName = config.bootKind == BootKind::Kernel ? "kernel" : "firmware";
     logInfo("PVH-booting {} on the {} backend with {} MiB of RAM and {} vCPU{}",
