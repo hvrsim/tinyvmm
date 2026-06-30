@@ -160,6 +160,11 @@ namespace {
 
     void finalizeTable(std::vector<std::uint8_t>& table)
     {
+        // The checksum lives at offset 9 of the ACPI header; the guard both keeps
+        // the access in bounds and gives the optimizer a provable lower size bound
+        // (silencing a GCC -O3 -Wstringop-overflow false positive).
+        if (table.size() < sizeof(AcpiTableHeader))
+            return;
         table[9] = 0;
         table[9] = acpiChecksum(table);
     }
