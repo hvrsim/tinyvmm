@@ -1,7 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -29,6 +32,7 @@ public:
     ConsoleHost& operator=(const ConsoleHost&) = delete;
 
     void registerConsole(Console& console);
+    void setQuitHandler(std::function<void()> handler);
 
     void start();
     void stop();
@@ -36,6 +40,8 @@ public:
 private:
     void run();
     void wake();
+    void requestQuit();
+    [[nodiscard]] std::vector<std::uint8_t> filterTerminalInput(std::span<const std::uint8_t> bytes);
 
     std::vector<Console*> m_consoles;
     std::thread m_thread;
@@ -43,6 +49,8 @@ private:
     int m_wakeReadFd { -1 };
     int m_wakeWriteFd { -1 };
     std::unique_ptr<TerminalRawMode> m_rawMode;
+    std::function<void()> m_quitHandler;
+    bool m_escapePending { false };
     bool m_running { false };
 };
 

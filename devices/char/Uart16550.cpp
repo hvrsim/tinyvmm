@@ -51,7 +51,7 @@ namespace {
     constexpr std::uint8_t MsrDefaultReady = MsrClearToSend | MsrDataSetReady | MsrCarrierDetect;
     constexpr std::uint8_t MsrDeltaMask = 0x0f;
 
-    constexpr std::size_t FifoCapacity = 16;
+    constexpr std::size_t HostInputCapacity = 4096;
 
     [[nodiscard]] std::uint8_t fifoIdentificationBits(bool fifoEnabled)
     {
@@ -320,7 +320,7 @@ void Uart16550::updateModemDelta(std::uint8_t oldStatus, std::uint8_t newStatus)
 
 std::size_t Uart16550::receiveCapacity() const
 {
-    return fifoEnabled() ? FifoCapacity : 1;
+    return HostInputCapacity;
 }
 
 void Uart16550::enqueueReceivedByte(std::uint8_t value)

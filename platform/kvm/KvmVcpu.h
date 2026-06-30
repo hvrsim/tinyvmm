@@ -2,8 +2,12 @@
 
 #include "core/Vcpu.h"
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
+#include <mutex>
+
+#include <pthread.h>
 
 struct kvm_run;
 
@@ -24,6 +28,7 @@ public:
     KvmVcpu& operator=(const KvmVcpu&) = delete;
 
     void run() override;
+    void requestStop() override;
 
 private:
     KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus, KvmHypervisor* hypervisor);
@@ -32,6 +37,8 @@ private:
     void setupPvh(std::uint64_t entryPoint, std::uint64_t bootInfoAddress);
     [[nodiscard]] std::uint64_t instructionPointer() const;
     [[nodiscard]] bool interruptsEnabled() const;
+    void markRunThread();
+    void clearRunThread();
 
     int m_vcpuFd { -1 };
     std::size_t m_mmapSize { 0 };
@@ -39,6 +46,10 @@ private:
     IoBus& m_ioBus;
     MmioBus& m_mmioBus;
     KvmHypervisor* m_hypervisor { nullptr };
+    std::atomic_bool m_stopRequested { false };
+    std::mutex m_runThreadMutex;
+    pthread_t m_runThread {};
+    bool m_runThreadValid { false };
 };
 
 } // namespace tinyvmm

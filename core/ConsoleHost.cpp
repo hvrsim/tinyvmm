@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -44,11 +46,9 @@ namespace {
 
 } // namespace
 
-// Mirrors QEMU's chardev/char-stdio.c term_init/term_exit: cbreak input, no
-// echo, 8-bit clean, one byte minimum per read, so the guest sees keystrokes
-// immediately and the host never echoes them. ISIG is left enabled (QEMU's
-// stdio signal=on default) so Ctrl-C still interrupts tinyvmm; the installed
-// handler puts the terminal back first so the shell is never left in raw mode.
+// Puts the host terminal in full raw mode: no line discipline, no echo, no output
+// post-processing and no signal-generating characters. Ctrl-C is delivered to
+// the guest as byte 0x03; Ctrl-A then X is tinyvmm's own escape to quit.
 class TerminalRawMode {
 public:
     explicit TerminalRawMode(int fd)
@@ -62,8 +62,8 @@ public:
 
         termios raw = m_original;
         raw.c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
-        raw.c_oflag |= OPOST;
-        raw.c_lflag &= ~(ECHO | ECHONL | ICANON | IEXTEN);
+        raw.c_oflag &= ~OPOST;
+        raw.c_lflag &= ~(ECHO | ECHONL | ICANON | IEXTEN | ISIG);
         raw.c_cflag &= ~(CSIZE | PARENB);
         raw.c_cflag |= CS8;
         raw.c_cc[VMIN] = 1;
@@ -113,6 +113,11 @@ ConsoleHost::~ConsoleHost()
 void ConsoleHost::registerConsole(Console& console)
 {
     m_consoles.push_back(&console);
+}
+
+void ConsoleHost::setQuitHandler(std::function<void()> handler)
+{
+    m_quitHandler = std::move(handler);
 }
 
 void ConsoleHost::start()
@@ -181,6 +186,41 @@ void ConsoleHost::wake()
     } while (result < 0 && errno == EINTR);
 }
 
+void ConsoleHost::requestQuit()
+{
+    m_stopRequested = true;
+    if (m_quitHandler)
+        m_quitHandler();
+    wake();
+}
+
+std::vector<std::uint8_t> ConsoleHost::filterTerminalInput(std::span<const std::uint8_t> bytes)
+{
+    constexpr std::uint8_t EscapePrefix = 0x01; // Ctrl-A.
+
+    std::vector<std::uint8_t> filtered;
+    filtered.reserve(bytes.size());
+    for (std::uint8_t byte : bytes) {
+        if (m_escapePending) {
+            m_escapePending = false;
+            if (byte == 'x' || byte == 'X') {
+                requestQuit();
+                continue;
+            }
+            filtered.push_back(EscapePrefix);
+            filtered.push_back(byte);
+            continue;
+        }
+
+        if (byte == EscapePrefix) {
+            m_escapePending = true;
+            continue;
+        }
+        filtered.push_back(byte);
+    }
+    return filtered;
+}
+
 void ConsoleHost::run()
 {
     // Deduplicate input descriptors: a source shared by several consoles (for
@@ -228,7 +268,20 @@ void ConsoleHost::run()
             bool keep = true;
             if (revents & POLLIN) {
                 try {
-                    keep = active[i]->pumpInput();
+                    std::array<std::uint8_t, 512> buffer {};
+                    const std::size_t count = active[i]->readInput(buffer);
+                    if (count > 0) {
+                        const std::span bytes = std::span(buffer).first(count);
+                        if (active[i]->inputIsTerminal()) {
+                            const std::vector<std::uint8_t> filtered = filterTerminalInput(bytes);
+                            active[i]->dispatchInput({ filtered.data(), filtered.size() });
+                        } else {
+                            active[i]->dispatchInput(bytes);
+                        }
+                    }
+                    keep = active[i]->inputDescriptor() >= 0;
+                    if (m_stopRequested)
+                        return;
                 } catch (const std::exception& error) {
                     logWarning("console input disabled: {}", error.what());
                     keep = false;

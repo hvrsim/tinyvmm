@@ -37,15 +37,29 @@ int Console::inputDescriptor() const
     return m_input ? m_input->inputDescriptor() : -1;
 }
 
+std::size_t Console::readInput(std::span<std::uint8_t> bytes)
+{
+    if (!m_input)
+        return 0;
+    return m_input->read(bytes);
+}
+
+void Console::dispatchInput(std::span<const std::uint8_t> bytes)
+{
+    if (bytes.empty())
+        return;
+    receive(bytes);
+}
+
 bool Console::pumpInput()
 {
     if (!m_input)
         return false;
 
     std::array<std::uint8_t, InputBufferSize> buffer {};
-    const std::size_t count = m_input->read(buffer);
+    const std::size_t count = readInput(buffer);
     if (count > 0)
-        receive(std::span(buffer).first(count));
+        dispatchInput(std::span(buffer).first(count));
 
     return !m_input->atEof();
 }

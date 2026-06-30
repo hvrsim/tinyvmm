@@ -199,15 +199,23 @@ void Machine::loadImage(std::span<const std::uint8_t> image, std::uint64_t guest
 
 void Machine::run()
 {
+    std::unique_ptr<Vcpu> vcpu = m_hypervisor->createVcpu(m_ioBus, m_mmioBus, m_vcpuConfig);
+    m_consoleHost.setQuitHandler([vcpu = vcpu.get()] {
+        vcpu->requestStop();
+    });
+
     // The console event loop runs alongside the vCPU and is always stopped (and
     // the terminal restored) before run() returns, even if the guest faults.
     m_consoleHost.start();
     struct ConsoleHostGuard {
         ConsoleHost& host;
-        ~ConsoleHostGuard() { host.stop(); }
+        ~ConsoleHostGuard()
+        {
+            host.stop();
+            host.setQuitHandler({});
+        }
     } guard { m_consoleHost };
 
-    std::unique_ptr<Vcpu> vcpu = m_hypervisor->createVcpu(m_ioBus, m_mmioBus, m_vcpuConfig);
     vcpu->run();
 }
 

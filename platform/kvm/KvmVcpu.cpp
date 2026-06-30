@@ -6,6 +6,8 @@
 #include "platform/kvm/KvmHypervisor.h"
 
 #include <linux/kvm.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -48,6 +50,24 @@ namespace {
     constexpr std::uint64_t BootIdtStart = 0x520;
     constexpr std::size_t BootGdtBytes = 4 * sizeof(std::uint64_t);
     constexpr std::uint64_t RflagsInterruptEnable = 1ull << 9;
+    constexpr int KvmKickSignal = SIGUSR1;
+
+    extern "C" void handleKvmKick(int)
+    {
+    }
+
+    void installKvmKickHandler()
+    {
+        static const bool installed = [] {
+            struct sigaction action {};
+            action.sa_handler = handleKvmKick;
+            ::sigemptyset(&action.sa_mask);
+            action.sa_flags = 0;
+            ::sigaction(KvmKickSignal, &action, nullptr);
+            return true;
+        }();
+        static_cast<void>(installed);
+    }
 
 } // namespace
 
@@ -85,6 +105,7 @@ KvmVcpu::KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus,
     , m_mmioBus(mmioBus)
     , m_hypervisor(hypervisor)
 {
+    installKvmKickHandler();
 }
 
 KvmVcpu::~KvmVcpu()
@@ -190,15 +211,59 @@ bool KvmVcpu::interruptsEnabled() const
     return (regs.rflags & RflagsInterruptEnable) != 0;
 }
 
+void KvmVcpu::markRunThread()
+{
+    std::lock_guard lock(m_runThreadMutex);
+    m_runThread = ::pthread_self();
+    m_runThreadValid = true;
+}
+
+void KvmVcpu::clearRunThread()
+{
+    std::lock_guard lock(m_runThreadMutex);
+    m_runThreadValid = false;
+}
+
+void KvmVcpu::requestStop()
+{
+    m_stopRequested = true;
+    if (m_run)
+        m_run->immediate_exit = 1;
+
+    pthread_t runThread {};
+    {
+        std::lock_guard lock(m_runThreadMutex);
+        if (!m_runThreadValid)
+            return;
+        runThread = m_runThread;
+    }
+    ::pthread_kill(runThread, KvmKickSignal);
+}
+
 void KvmVcpu::run()
 {
+    markRunThread();
+    struct RunThreadGuard {
+        KvmVcpu& vcpu;
+        ~RunThreadGuard() { vcpu.clearRunThread(); }
+    } guard { *this };
+
     try {
         for (;;) {
+            if (m_stopRequested)
+                return;
+
             if (::ioctl(m_vcpuFd, KVM_RUN, 0) < 0) {
-                if (errno == EINTR)
+                if (errno == EINTR) {
+                    if (m_stopRequested)
+                        return;
                     continue;
+                }
                 throwErrno("KVM_RUN");
             }
+
+            if (m_stopRequested)
+                return;
 
             if (traceEnabled()) {
                 if (m_run->exit_reason == KVM_EXIT_MMIO) {

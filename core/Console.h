@@ -41,6 +41,8 @@ public:
     // Reads any pending host bytes and dispatches them to receive(). Returns
     // false once the input source has reached end of file.
     [[nodiscard]] bool pumpInput();
+    [[nodiscard]] std::size_t readInput(std::span<std::uint8_t> bytes);
+    void dispatchInput(std::span<const std::uint8_t> bytes);
 
 protected:
     explicit Console(bool acceptsInput)
