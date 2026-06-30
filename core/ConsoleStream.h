@@ -47,9 +47,9 @@ private:
     std::string m_name;
 };
 
-// Hands out shared ConsoleStreams so several guest consoles routed to the same
-// host destination share one endpoint. This keeps output from being duplicated
-// and, crucially, stops two consoles from racing to read the same input fd.
+// Hands out host streams for guest consoles while rejecting duplicate
+// destinations. A stdio or FIFO endpoint can have input, so two devices must not
+// race to read from the same input fd.
 class ConsoleStreamRegistry {
 public:
     [[nodiscard]] std::shared_ptr<ConsoleStream> stdio();

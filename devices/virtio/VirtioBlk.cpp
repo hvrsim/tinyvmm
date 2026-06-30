@@ -21,7 +21,9 @@ namespace {
     constexpr std::uint8_t BlkStatusUnsupported = 2;
     constexpr std::uint32_t BlkConfigSize = 8;
 
-    VirtioPciDeviceConfig virtioBlkConfig()
+    constexpr std::uint64_t BlkFeatureReadOnly = std::uint64_t { 1 } << 5; // VIRTIO_BLK_F_RO.
+
+    VirtioPciDeviceConfig virtioBlkConfig(bool readOnly)
     {
         return {
             .virtioDeviceId = VirtioBlk::VirtioDeviceId,
@@ -30,7 +32,7 @@ namespace {
             .programmingInterface = 0x00,
             .queueCount = 1,
             .queueSize = VirtioBlk::QueueSize,
-            .deviceFeatures = 0,
+            .deviceFeatures = readOnly ? BlkFeatureReadOnly : 0,
             .deviceConfigSize = BlkConfigSize,
         };
     }
@@ -45,9 +47,10 @@ namespace {
 
 } // namespace
 
-VirtioBlk::VirtioBlk(std::string_view diskPath, std::span<std::uint8_t> guestRam, MsiController* msi)
-    : VirtioPciDevice(virtioBlkConfig(), guestRam, msi)
-    , m_disk(std::string(diskPath), std::ios::in | std::ios::out | std::ios::binary)
+VirtioBlk::VirtioBlk(std::string_view diskPath, bool readOnly, std::span<std::uint8_t> guestRam, MsiController* msi)
+    : VirtioPciDevice(virtioBlkConfig(readOnly), guestRam, msi)
+    , m_disk(std::string(diskPath), std::ios::in | (readOnly ? std::ios::openmode {} : std::ios::out) | std::ios::binary)
+    , m_readOnly(readOnly)
 {
     if (!m_disk)
         throw std::runtime_error("cannot open disk image: " + std::string(diskPath));
@@ -60,7 +63,7 @@ VirtioBlk::VirtioBlk(std::string_view diskPath, std::span<std::uint8_t> guestRam
     m_capacitySectors = static_cast<std::uint64_t>(static_cast<std::streamoff>(size)) >> SectorShift;
     m_disk.seekg(0, std::ios::beg);
 
-    logInfo("virtio-blk: {} ({} sectors)", diskPath, m_capacitySectors);
+    logInfo("virtio-blk: {} ({} sectors{})", diskPath, m_capacitySectors, readOnly ? ", read-only" : "");
 }
 
 std::uint64_t VirtioBlk::deviceConfigRead(std::uint64_t offset, std::uint8_t size) const
@@ -95,7 +98,7 @@ std::uint32_t VirtioBlk::processRequest(VirtQueue& queue, const VirtQueueRequest
 
     const std::uint32_t type = queue.readObject<std::uint32_t>(header.address);
     std::uint64_t sector = queue.readObject<std::uint64_t>(header.address + 8);
-    std::uint8_t statusValue = type == BlkTypeIn || type == BlkTypeOut ? BlkStatusOk : BlkStatusUnsupported;
+    std::uint8_t statusValue = type == BlkTypeIn || (type == BlkTypeOut && !m_readOnly) ? BlkStatusOk : BlkStatusUnsupported;
     std::uint32_t usedLength = 0;
 
     for (std::size_t i = 1; i + 1 < request.descriptors.size(); ++i) {
@@ -104,7 +107,7 @@ std::uint32_t VirtioBlk::processRequest(VirtQueue& queue, const VirtQueueRequest
 
         if (type == BlkTypeIn && data.isWritable())
             ok = readSectors(queue, sector, data);
-        else if (type == BlkTypeOut && !data.isWritable())
+        else if (type == BlkTypeOut && !m_readOnly && !data.isWritable())
             ok = writeSectors(queue, sector, data);
         else
             statusValue = BlkStatusUnsupported;

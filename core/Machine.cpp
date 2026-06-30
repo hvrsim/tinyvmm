@@ -40,6 +40,7 @@ namespace {
 
 Machine::Machine(const MachineConfig& config)
     : m_memory(config.memorySizeBytes)
+    , m_serialPorts(config.serialPorts)
 {
     m_vcpuConfig.bootMode = config.bootMode;
 
@@ -102,7 +103,7 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& initrdPa
 
     image.loadInto(m_memory);
 
-    writeAcpiTables(m_memory);
+    writeAcpiTables(m_memory, m_serialPorts);
 
     // Build the e820 memory map: low RAM, the ACPI page, more low RAM, the legacy
     // hole, then RAM up to the top (capped at 4GiB for now). The ECAM window is

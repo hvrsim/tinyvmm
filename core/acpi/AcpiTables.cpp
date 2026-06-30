@@ -2,6 +2,7 @@
 
 #include "core/GuestMemory.h"
 #include "core/PciDevice.h"
+#include "core/SerialPort.h"
 #include "core/acpi/AcpiPlatform.h"
 #include "core/acpi/Aml.h"
 
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace tinyvmm {
@@ -227,7 +229,28 @@ namespace {
         return table;
     }
 
-    std::vector<std::uint8_t> buildDsdt()
+    void addSerialDevice(AmlBuilder& dsdt, std::size_t index)
+    {
+        constexpr std::array<std::string_view, X86SerialPortCount> DeviceNames {
+            "\\_SB_.COM1",
+            "\\_SB_.COM2",
+            "\\_SB_.COM3",
+            "\\_SB_.COM4",
+        };
+
+        const SerialPortDefinition& port = X86SerialPorts[index];
+        AmlBuilder com;
+        com.nameEisaId("_HID", "PNP0501");
+        com.nameInteger("_UID", index);
+        com.nameInteger("_STA", 0x0f);
+        AmlBuilder resources;
+        resources.ioPort(port.base, static_cast<std::uint16_t>(port.base + 7), 8, 8);
+        resources.irqNoFlags(port.irq);
+        com.nameResourceTemplate("_CRS", resources);
+        dsdt.device(DeviceNames[index], com);
+    }
+
+    std::vector<std::uint8_t> buildDsdt(const std::array<bool, X86SerialPortCount>& serialPorts)
     {
         AmlBuilder dsdt;
 
@@ -257,15 +280,10 @@ namespace {
         rtc.nameResourceTemplate("_CRS", rtcCrs);
         dsdt.device("\\_SB_.RTC0", rtc);
 
-        AmlBuilder com1;
-        com1.nameEisaId("_HID", "PNP0501");
-        com1.nameInteger("_UID", 0);
-        com1.nameInteger("_STA", 0x0f);
-        AmlBuilder com1Crs;
-        com1Crs.ioPort(0x3f8, 0x3ff, 8, 8);
-        com1Crs.irqNoFlags(4);
-        com1.nameResourceTemplate("_CRS", com1Crs);
-        dsdt.device("\\_SB_.COM1", com1);
+        for (std::size_t i = 0; i < serialPorts.size(); ++i) {
+            if (serialPorts[i])
+                addSerialDevice(dsdt, i);
+        }
 
         // Linux accepts MMCONFIG only when firmware reserves the ECAM window in
         // E820 or a motherboard resource device.
@@ -384,14 +402,14 @@ namespace {
 
 } // namespace
 
-void writeAcpiTables(GuestMemory& memory)
+void writeAcpiTables(GuestMemory& memory, const std::array<bool, X86SerialPortCount>& serialPorts)
 {
     if (memory.size() < AcpiRegionAddress + AcpiRegionSize)
         throw std::runtime_error("guest memory is too small for ACPI tables");
 
     std::memset(memory.hostData() + AcpiRegionAddress, 0, AcpiRegionSize);
 
-    const std::vector<std::uint8_t> dsdt = buildDsdt();
+    const std::vector<std::uint8_t> dsdt = buildDsdt(serialPorts);
     std::uint64_t cursor = AcpiRsdpAddress + sizeof(AcpiRsdp);
     const std::uint64_t dsdtAddress = cursor;
     cursor += dsdt.size();

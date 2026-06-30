@@ -19,7 +19,7 @@ public:
     static constexpr std::uint16_t PciDeviceId = 0x1042;
     static constexpr std::uint16_t QueueSize = 256;
 
-    VirtioBlk(std::string_view diskPath, std::span<std::uint8_t> guestRam, MsiController* msi);
+    VirtioBlk(std::string_view diskPath, bool readOnly, std::span<std::uint8_t> guestRam, MsiController* msi);
 
 private:
     [[nodiscard]] std::uint64_t deviceConfigRead(std::uint64_t offset, std::uint8_t size) const override;
@@ -31,6 +31,7 @@ private:
 
     std::fstream m_disk;
     std::uint64_t m_capacitySectors { 0 };
+    bool m_readOnly { false };
 };
 
 } // namespace tinyvmm

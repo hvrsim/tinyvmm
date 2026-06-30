@@ -60,9 +60,10 @@ namespace {
 
 } // namespace
 
-Uart16550::Uart16550(LegacyInterruptController* interruptController)
+Uart16550::Uart16550(LegacyInterruptController* interruptController, SerialPortDefinition port)
     : Console(true)
     , m_interruptController(interruptController)
+    , m_port(port)
 {
 }
 
@@ -71,7 +72,7 @@ std::uint32_t Uart16550::ioRead(std::uint16_t port, std::uint8_t size)
     std::lock_guard lock(m_mutex);
     std::uint32_t value = 0;
     for (std::uint8_t i = 0; i < size; ++i)
-        value |= static_cast<std::uint32_t>(readRegister(static_cast<std::uint16_t>(port - Com1Base + i))) << (i * 8);
+        value |= static_cast<std::uint32_t>(readRegister(static_cast<std::uint16_t>(port - m_port.base + i))) << (i * 8);
     return value;
 }
 
@@ -79,7 +80,7 @@ void Uart16550::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t val
 {
     std::lock_guard lock(m_mutex);
     for (std::uint8_t i = 0; i < size; ++i)
-        writeRegister(static_cast<std::uint16_t>(port - Com1Base + i), static_cast<std::uint8_t>(value >> (i * 8)));
+        writeRegister(static_cast<std::uint16_t>(port - m_port.base + i), static_cast<std::uint8_t>(value >> (i * 8)));
 }
 
 std::uint8_t Uart16550::readRegister(std::uint16_t offset)
@@ -301,8 +302,8 @@ void Uart16550::triggerInterrupt()
     if (!m_interruptController)
         return;
 
-    m_interruptController->setIrqLine(Irq, true);
-    m_interruptController->setIrqLine(Irq, false);
+    m_interruptController->setIrqLine(m_port.irq, true);
+    m_interruptController->setIrqLine(m_port.irq, false);
 }
 
 void Uart16550::updateModemDelta(std::uint8_t oldStatus, std::uint8_t newStatus)

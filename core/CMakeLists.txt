@@ -8,6 +8,8 @@ target_sources(tinyvmm PRIVATE
     ConsoleStream.cpp
     ConsoleHost.cpp
     GuestMemory.cpp
+    IniFile.cpp
+    Logging.cpp
     MappedFile.cpp
     PvhImage.cpp
     PciConfigSpace.cpp

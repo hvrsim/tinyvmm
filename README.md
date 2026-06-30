@@ -38,7 +38,7 @@ A PVH serial stub remains as the smallest smoke test.
   `PciDevice`/`PciConfigSpace`, the `Console`/`ConsoleStream`/`ConsoleHost`
   console abstraction, `acpi/` table generation, the PVH boot protocol and ELF
   loader).
-- `devices/` — device emulation: `char/Uart16550`/`DebugConsole`/`Cmos`,
+- `devices/` — device emulation: `char/Uart16550`/`Cmos`,
   `isa/I8042Controller`, `pci/PciHostBridge`,
   `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioBlk`/`VirtioNet`,
   `debug/DebugExit`.
@@ -70,7 +70,21 @@ scripts/make-boot-disk.sh boot.img
 curl -L -o hypervisor-fw \
   https://github.com/cloud-hypervisor/rust-hypervisor-firmware/releases/download/0.5.0/hypervisor-fw
 
-./build/tinyvmm --kernel hypervisor-fw --disk boot.img   # prints "EFI OK" over serial
+cat > config.ini <<'EOF'
+[system]
+firmware-path = "hypervisor-fw"
+memory = 256
+
+[serial.0]
+enabled = true
+output = "stdio"
+
+[disk.0]
+filepath = "boot.img"
+read-only = false
+EOF
+
+./build/tinyvmm --config config.ini   # prints "EFI OK" over serial
 ```
 
 To use Cloud Hypervisor's prebuilt EDK2 CloudHv OVMF release instead of
@@ -78,37 +92,75 @@ To use Cloud Hypervisor's prebuilt EDK2 CloudHv OVMF release instead of
 
 ```sh
 scripts/fetch-cloudhv-ovmf.sh --output CLOUDHV.fd
-./build/tinyvmm --kernel CLOUDHV.fd --disk boot.img
+# Then set system.firmware-path = "CLOUDHV.fd" in config.ini.
+./build/tinyvmm --config config.ini
 ```
 
 The script downloads `CLOUDHV.fd` from the `cloud-hypervisor/edk2`
 `ch-1e1b96f126` release and verifies its SHA-256 digest before copying it into
 place.
 
-Console output is selectable and repeatable:
+Console output is configured with `[serial.N]` sections. `output = "stdio"`
+uses the terminal; any other value is a path to a log file or FIFO:
 
-```sh
-./build/tinyvmm --kernel hypervisor-fw --console serial
-./build/tinyvmm --kernel hypervisor-fw --console debug,file=debug.log --console serial,file=serial.log
+```ini
+[serial.0]
+enabled = true
+output = "serial.log"
+```
+
+When no `[logging]` section is present and an enabled serial console uses
+`stdio`, tinyvmm suppresses its own diagnostic logs so the terminal carries only
+guest console traffic. To keep logs, route them to a distinct output:
+
+```ini
+[logging]
+enabled = true
+output = "tinyvmm.log"
+level = "warn"
 ```
 
 Or PVH-boot a tiny serial stub directly, with no firmware or disk:
 
 ```sh
 scripts/make-pvh-stub.py pvh-stub.elf
-./build/tinyvmm --kernel pvh-stub.elf                    # prints "PVH OK"
+cat > pvh-stub.ini <<'EOF'
+[boot]
+kernel = "pvh-stub.elf"
+
+[serial.0]
+enabled = true
+output = "stdio"
+EOF
+./build/tinyvmm --config pvh-stub.ini                    # prints "PVH OK"
 ```
 
 ## Direct-booting a Linux kernel with an initramfs
 
 A PVH-capable Linux kernel (an uncompressed `vmlinux` ELF carrying the Xen
 `PHYS32_ENTRY` note, as built with `CONFIG_PVH=y`) can be booted directly, with
-an optional initramfs handed to it as a PVH boot module via `--initrd`:
+an optional initramfs handed to it as a PVH boot module:
 
-```sh
-./build/tinyvmm --kernel vmlinux --initrd initramfs.img --disk rootfs.img \
-  --console serial --memory 1024 --net tap=tap0 \
-  --cmdline "console=ttyS0,115200n8 root=/dev/vda2 rootfstype=ext4"
+```ini
+[system]
+memory = 1024
+cpus = 1
+
+[boot]
+kernel = "vmlinux"
+initrd = "initramfs.img"
+cmdline = "console=ttyS0,115200n8 root=/dev/vda2 rootfstype=ext4"
+
+[serial.0]
+enabled = true
+output = "stdio"
+
+[disk.0]
+filepath = "rootfs.img"
+read-only = false
+
+[net]
+tap-device = "tap0"
 ```
 
 The initramfs is placed high in guest RAM (below 4 GiB, page-aligned, clear of
@@ -117,10 +169,17 @@ through the `hvm_start_info` module list. Virtqueue completions are signalled
 with **MSI-X** interrupts, so a stock Linux kernel boots all the way to a serial
 login prompt.
 
-`--net tap=<ifname>[,mac=<addr>]` attaches a virtio-net PCI function to an
-existing Linux TAP interface. The TAP file descriptor uses `IFF_VNET_HDR` and
-checksum/TSO offloads so negotiated virtio-net offload headers are passed through
-instead of copied or fixed up in userspace.
+`tinyvmm` reads `config.ini` in the current directory by default, or a path
+passed with `--config`. Relative paths inside the INI are resolved relative to
+the config file. `[disk]` or `[disk.N]` sections attach virtio-blk devices in
+file order, and `[serial.0]` through `[serial.3]` map to the standard x86 COM
+ports. The optional `[net]` section attaches a virtio-net PCI function to an
+existing Linux TAP interface, with `mac-address = "xx:xx:xx:xx:xx:xx"`
+overriding the default MAC address. `[logging]` accepts `enabled`, `output`, and
+`level` (`info`, `warn`, or `error`) and uses the same `stdio`/path output model
+as serial devices. Enabled serial ports and logging must each use a unique
+output. `boot.cmdline` can be either raw kernel command-line text or a path to a
+text file.
 
 ## Contributing
 

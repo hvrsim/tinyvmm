@@ -167,8 +167,9 @@ std::size_t ConsoleStream::read(std::span<std::uint8_t> bytes)
 
 std::shared_ptr<ConsoleStream> ConsoleStreamRegistry::stdio()
 {
-    if (!m_stdio)
-        m_stdio = ConsoleStream::stdio();
+    if (m_stdio)
+        throw std::invalid_argument("console target 'stdio' is already in use");
+    m_stdio = ConsoleStream::stdio();
     return m_stdio;
 }
 
@@ -178,7 +179,7 @@ std::shared_ptr<ConsoleStream> ConsoleStreamRegistry::file(std::string_view path
         return stream->name() == path;
     });
     if (match != m_files.end())
-        return *match;
+        throw std::invalid_argument("console target '" + std::string(path) + "' is already in use");
 
     std::shared_ptr<ConsoleStream> stream = ConsoleStream::file(path);
     m_files.push_back(stream);

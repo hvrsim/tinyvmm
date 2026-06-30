@@ -1,11 +1,14 @@
 #pragma once
 
 #include <format>
-#include <iostream>
+#include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
 namespace tinyvmm {
+
+class ConsoleStream;
 
 enum class LogLevel {
     Info,
@@ -13,30 +16,36 @@ enum class LogLevel {
     Error,
 };
 
-namespace detail {
+struct LoggerConfig {
+    bool enabled { true };
+    LogLevel level { LogLevel::Info };
+    std::shared_ptr<ConsoleStream> stream {};
+};
 
-    constexpr std::string_view logLevelTag(LogLevel level)
-    {
-        switch (level) {
-        case LogLevel::Info:
-            return "info";
-        case LogLevel::Warning:
-            return "warn";
-        case LogLevel::Error:
-            return "error";
-        }
-        return "?";
+[[nodiscard]] constexpr std::string_view logLevelTag(LogLevel level)
+{
+    switch (level) {
+    case LogLevel::Info:
+        return "info";
+    case LogLevel::Warning:
+        return "warn";
+    case LogLevel::Error:
+        return "error";
     }
+    return "?";
+}
 
+[[nodiscard]] LoggerConfig loggerConfig();
+void configureLogger(const LoggerConfig& config);
+
+namespace detail {
+    void logFormattedMessage(LogLevel level, std::string message);
 } // namespace detail
 
 template <typename... Args>
 void logMessage(LogLevel level, std::format_string<Args...> format, Args&&... args)
 {
-    // All hypervisor diagnostics go to stderr so the guest's serial console
-    // (stdout) stays clean and machine-readable.
-    std::cerr << "[tinyvmm:" << detail::logLevelTag(level) << "] "
-              << std::format(format, std::forward<Args>(args)...) << '\n';
+    detail::logFormattedMessage(level, std::format(format, std::forward<Args>(args)...));
 }
 
 template <typename... Args>

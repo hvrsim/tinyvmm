@@ -6,8 +6,10 @@
 #include "core/IoBus.h"
 #include "core/MappedFile.h"
 #include "core/MmioBus.h"
+#include "core/SerialPort.h"
 #include "core/Vcpu.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -31,6 +33,7 @@ struct MachineConfig {
     std::string commandLine {}; // Kernel command line (PVH boot).
     bool enableInterruptController { false };
     CpuBootMode bootMode { CpuBootMode::FlatRealMode };
+    std::array<bool, X86SerialPortCount> serialPorts { DefaultSerialPorts };
 };
 
 // Owns the guest's memory, optional firmware, I/O bus, and acceleration backend,
@@ -56,6 +59,7 @@ private:
     void loadPvhKernel(const std::string& path, const std::string& initrdPath, const std::string& commandLine);
 
     GuestMemory m_memory;
+    std::array<bool, X86SerialPortCount> m_serialPorts { DefaultSerialPorts };
     IoBus m_ioBus;
     MmioBus m_mmioBus;
     ConsoleHost m_consoleHost;

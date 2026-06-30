@@ -2,6 +2,7 @@
 
 #include "core/Console.h"
 #include "core/IoDevice.h"
+#include "core/SerialPort.h"
 
 #include <cstdint>
 #include <deque>
@@ -12,17 +13,15 @@ namespace tinyvmm {
 
 class LegacyInterruptController;
 
-// NS16550A-compatible UART (COM1 @ 0x3F8). The model mirrors the small UART
-// implementations used by Firecracker/vm-superio and cloud-hypervisor: register
-// state is latched in the device, guest output is consumed immediately, and each
-// newly-visible interrupt cause pulses the legacy IRQ line.
+// NS16550A-compatible UART. The model mirrors the small UART implementations
+// used by Firecracker/vm-superio and cloud-hypervisor: register state is latched
+// in the device, guest output is consumed immediately, and each newly-visible
+// interrupt cause pulses the configured legacy IRQ line.
 class Uart16550 final : public IoDevice, public Console {
 public:
-    static constexpr std::uint16_t Com1Base = 0x3f8;
     static constexpr std::uint16_t PortCount = 8;
-    static constexpr std::uint8_t Irq = 4;
 
-    explicit Uart16550(LegacyInterruptController* interruptController = nullptr);
+    explicit Uart16550(LegacyInterruptController* interruptController = nullptr, SerialPortDefinition port = X86SerialPorts[0]);
     ~Uart16550() override = default;
 
     [[nodiscard]] std::uint32_t ioRead(std::uint16_t port, std::uint8_t size) override;
@@ -72,6 +71,7 @@ private:
     void transmit(std::uint8_t value);
 
     LegacyInterruptController* m_interruptController { nullptr };
+    SerialPortDefinition m_port { X86SerialPorts[0] };
     std::deque<std::uint8_t> m_receiveFifo;
     std::deque<std::uint8_t> m_transmitFifo;
     std::mutex m_mutex;
