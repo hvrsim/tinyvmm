@@ -8,7 +8,6 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -20,10 +19,7 @@ namespace tinyvmm {
 
 namespace {
 
-    constexpr std::uint16_t QueueCount = 3;
     constexpr std::size_t MaxFrameSize = 65550;
-    constexpr std::size_t MaxPendingFrames = 1024;
-    constexpr std::size_t MaxControlBytes = 4096;
     constexpr std::uint16_t LinkStatusUp = 1;
 
     constexpr std::uint64_t FeatureCsum = std::uint64_t { 1 } << 0;
@@ -41,6 +37,7 @@ namespace {
     constexpr std::uint64_t FeatureCtrlRx = std::uint64_t { 1 } << 18;
     constexpr std::uint64_t FeatureCtrlVlan = std::uint64_t { 1 } << 19;
     constexpr std::uint64_t FeatureGuestAnnounce = std::uint64_t { 1 } << 21;
+    constexpr std::uint64_t FeatureMq = std::uint64_t { 1 } << 22;
     constexpr std::uint64_t FeatureCtrlMacAddr = std::uint64_t { 1 } << 23;
     constexpr std::uint64_t FeatureGuestHdrLen = std::uint64_t { 1 } << 59;
 
@@ -65,6 +62,7 @@ namespace {
     constexpr std::uint8_t CtrlVlanDel = 1;
     constexpr std::uint8_t CtrlAnnounceAck = 0;
     constexpr std::uint8_t CtrlGuestOffloadsSet = 0;
+    constexpr std::uint8_t CtrlMqVqPairsSet = 0;
 
     constexpr std::uint64_t DeviceFeatures = FeatureCsum | FeatureGuestCsum
         | FeatureMac | FeatureGuestTso4 | FeatureGuestTso6 | FeatureGuestEcn
@@ -77,32 +75,18 @@ namespace {
     constexpr std::size_t ModernHeaderSize = 12;
     constexpr std::uint32_t NetConfigSize = 12;
 
-    VirtioPciDeviceConfig virtioNetConfig()
+    VirtioPciDeviceConfig virtioNetConfig(std::uint16_t queuePairs)
     {
         return {
             .virtioDeviceId = VirtioNet::VirtioDeviceId,
             .classCode = 0x02, // Network controller.
             .subclass = 0x00, // Ethernet controller.
             .programmingInterface = 0x00,
-            .queueCount = QueueCount,
+            .queueCount = static_cast<std::uint16_t>(2 * queuePairs + 1),
             .queueSize = VirtioNet::QueueSize,
-            .deviceFeatures = DeviceFeatures,
+            .deviceFeatures = DeviceFeatures | (queuePairs > 1 ? FeatureMq : 0),
             .deviceConfigSize = NetConfigSize,
         };
-    }
-
-    void appendLe16(std::vector<std::uint8_t>& bytes, std::uint16_t value)
-    {
-        bytes.push_back(static_cast<std::uint8_t>(value));
-        bytes.push_back(static_cast<std::uint8_t>(value >> 8));
-    }
-
-    void writeLe16(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint16_t value)
-    {
-        if (offset + 2 > bytes.size())
-            return;
-        bytes[offset] = static_cast<std::uint8_t>(value);
-        bytes[offset + 1] = static_cast<std::uint8_t>(value >> 8);
     }
 
     void waitForReadableDescriptor(int descriptor)
@@ -125,34 +109,77 @@ namespace {
 
 } // namespace
 
-VirtioNet::VirtioNet(std::unique_ptr<NetworkBackend> backend, std::span<std::uint8_t> guestRam,
-    MsiController* msi, std::array<std::uint8_t, 6> mac)
-    : VirtioPciDevice(virtioNetConfig(), guestRam, msi)
-    , m_backend(std::move(backend))
+VirtioNet::VirtioNet(std::vector<std::unique_ptr<NetworkBackend>> backends, std::uint16_t queuePairs,
+    std::span<std::uint8_t> guestRam, MsiController* msi, std::array<std::uint8_t, 6> mac)
+    : VirtioPciDevice(virtioNetConfig(queuePairs ? queuePairs : 1), guestRam, msi)
+    , m_queuePairs(queuePairs ? queuePairs : 1)
     , m_mac(mac)
 {
-    if (!m_backend)
-        throw std::runtime_error("virtio-net requires a network backend");
+    if (backends.size() != m_queuePairs)
+        throw std::runtime_error("virtio-net requires one network backend per queue pair");
 
-    logInfo("virtio-net: TAP {} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-        m_backend->name(), m_mac[0], m_mac[1], m_mac[2], m_mac[3], m_mac[4], m_mac[5]);
-    m_receiveThread = std::thread(&VirtioNet::receiveLoop, this);
+    m_pairs.reserve(m_queuePairs);
+    for (std::unique_ptr<NetworkBackend>& backend : backends) {
+        if (!backend)
+            throw std::runtime_error("virtio-net requires a network backend");
+        auto pair = std::make_unique<QueuePair>();
+        pair->backend = std::move(backend);
+        m_pairs.push_back(std::move(pair));
+    }
+
+    // Per the spec the device starts single-queue; the guest scales up via the
+    // control queue, so detach every TAP queue but the first until then.
+    for (std::uint16_t i = 1; i < m_queuePairs; ++i)
+        m_pairs[i]->backend->setQueueActive(false);
+    m_activePairs = 1;
+    m_backendHeaderSize = m_pairs.front()->backend->virtioNetHeaderSize();
+
+    logInfo("virtio-net: TAP {} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} ({} queue pair{})",
+        m_pairs.front()->backend->name(), m_mac[0], m_mac[1], m_mac[2], m_mac[3], m_mac[4], m_mac[5],
+        m_queuePairs, m_queuePairs == 1 ? "" : "s");
+
+    for (std::uint16_t i = 0; i < m_queuePairs; ++i)
+        m_pairs[i]->receiveThread = std::thread(&VirtioNet::receiveLoop, this, i);
 }
 
 VirtioNet::~VirtioNet()
 {
-    stopReceiveLoop();
+    stopReceiveLoops();
+}
+
+bool VirtioNet::multiqueueNegotiated() const
+{
+    return (driverFeatures() & FeatureMq) != 0;
+}
+
+std::uint16_t VirtioNet::effectiveQueuePairs() const
+{
+    return multiqueueNegotiated() ? m_queuePairs : 1;
+}
+
+std::uint16_t VirtioNet::controlQueueIndex() const
+{
+    // Without VIRTIO_NET_F_MQ the device is a single pair, so the control queue is
+    // virtqueue 2; with MQ it follows all max_virtqueue_pairs pairs.
+    return static_cast<std::uint16_t>(2 * effectiveQueuePairs());
+}
+
+std::uint16_t VirtioNet::backendHeaderSize() const
+{
+    return m_backendHeaderSize;
 }
 
 std::uint64_t VirtioNet::deviceConfigRead(std::uint64_t offset, std::uint8_t size) const
 {
-    std::lock_guard lock(m_mutex);
-    std::array<std::uint8_t, 12> config {};
-    std::copy(m_mac.begin(), m_mac.end(), config.begin());
+    std::array<std::uint8_t, NetConfigSize> config {};
+    {
+        std::lock_guard lock(m_stateMutex);
+        std::copy(m_mac.begin(), m_mac.end(), config.begin());
+    }
     config[6] = static_cast<std::uint8_t>(LinkStatusUp);
     config[7] = static_cast<std::uint8_t>(LinkStatusUp >> 8);
-    config[8] = 1; // max_virtqueue_pairs.
-    config[9] = 0;
+    config[8] = static_cast<std::uint8_t>(m_queuePairs); // max_virtqueue_pairs.
+    config[9] = static_cast<std::uint8_t>(m_queuePairs >> 8);
     config[10] = 0; // mtu: 0 means unspecified.
     config[11] = 0;
 
@@ -170,7 +197,7 @@ void VirtioNet::deviceConfigWrite(std::uint64_t offset, std::uint8_t size, std::
     if (offset >= 6)
         return;
 
-    std::lock_guard lock(m_mutex);
+    std::lock_guard lock(m_stateMutex);
     const std::uint64_t end = std::min<std::uint64_t>(offset + size, m_mac.size());
     for (std::uint64_t byteOffset = offset; byteOffset < end; ++byteOffset)
         m_mac[byteOffset] = static_cast<std::uint8_t>(value >> ((byteOffset - offset) * 8));
@@ -178,176 +205,226 @@ void VirtioNet::deviceConfigWrite(std::uint64_t offset, std::uint8_t size, std::
 
 void VirtioNet::resetDevice()
 {
-    std::lock_guard lock(m_mutex);
-    m_receiveRequests.clear();
-    m_pendingFrames.clear();
-}
-
-void VirtioNet::resetQueue(std::uint16_t queueIndex)
-{
-    std::lock_guard lock(m_mutex);
-    if (static_cast<QueueIndex>(queueIndex) == QueueIndex::Receive)
-        m_receiveRequests.clear();
+    setActiveQueuePairs(1);
+    for (std::unique_ptr<QueuePair>& pair : m_pairs)
+        pair->bufferPosted.notify_one();
 }
 
 void VirtioNet::processQueue(std::uint16_t queueIndex, VirtQueue& virtQueue)
 {
-    {
-        std::lock_guard lock(m_mutex);
-        switch (static_cast<QueueIndex>(queueIndex)) {
-        case QueueIndex::Receive:
-            processReceiveQueue(virtQueue);
-            break;
-        case QueueIndex::Transmit:
-            processTransmitQueue(virtQueue);
-            break;
-        case QueueIndex::Control:
-            processControlQueue(virtQueue);
-            break;
-        }
+    if (queueIndex == controlQueueIndex()) {
+        processControlQueue(virtQueue);
+        raiseQueueInterrupt(queueIndex);
+        return;
     }
 
-    raiseQueueInterrupt(queueIndex);
+    const std::uint16_t pair = static_cast<std::uint16_t>(queueIndex / 2);
+    if (pair >= effectiveQueuePairs())
+        return;
+
+    if ((queueIndex & 1) != 0) {
+        processTransmitQueue(pair, virtQueue);
+        raiseQueueInterrupt(queueIndex);
+    } else {
+        // Receive doorbell: the guest posted RX buffers. Wake the RX thread, which
+        // pops and fills them and raises the interrupt after delivering frames.
+        m_pairs[pair]->bufferPosted.notify_one();
+    }
 }
 
-void VirtioNet::receiveLoop()
+void VirtioNet::receiveLoop(std::uint16_t pair)
 {
-    std::vector<std::uint8_t> packet(MaxFrameSize + m_backend->virtioNetHeaderSize());
-    while (!m_stopReceiveThread.load(std::memory_order_acquire)) {
-        bool madeProgress = false;
-        while (!m_stopReceiveThread.load(std::memory_order_acquire)) {
-            const std::size_t size = m_backend->read(packet);
-            if (size == 0)
-                break;
+    QueuePair& queuePair = *m_pairs[pair];
+    const std::uint16_t rxIndex = receiveQueueIndex(pair);
+    VirtQueueRequest held;
+    bool haveHeld = false;
+    std::vector<NetSegment> segments;
+    std::vector<std::uint8_t> bounce;
+    std::vector<std::uint8_t> scratch;
 
-            madeProgress = true;
-            withQueue(static_cast<std::uint16_t>(QueueIndex::Receive), [&] {
-                std::lock_guard lock(m_mutex);
-                if (m_pendingFrames.size() >= MaxPendingFrames) {
-                    ++m_rxDropped;
-                    return;
+    while (!m_stopReceiveThreads.load(std::memory_order_acquire)) {
+        waitForReadableDescriptor(queuePair.backend->descriptor());
+        if (m_stopReceiveThreads.load(std::memory_order_acquire))
+            break;
+
+        bool delivered = false;
+        for (;;) {
+            if (!haveHeld)
+                withQueue(rxIndex, [&] { haveHeld = queue(rxIndex).popAvailable(held); });
+            if (!haveHeld) {
+                // No RX buffer posted by the guest; wait until it adds some.
+                std::unique_lock lock(queuePair.mutex);
+                queuePair.bufferPosted.wait_for(lock, std::chrono::milliseconds(100));
+                break;
+            }
+
+            std::size_t received = 0;
+            if (backendHeaderSize() == virtioHeaderSize()) {
+                buildWritableSegments(held, segments);
+                if (segments.empty()) {
+                    // Malformed buffer: drop it so the queue keeps draining.
+                    withQueue(rxIndex, [&] { queue(rxIndex).pushUsed(held, 0); });
+                    haveHeld = false;
+                    delivered = true;
+                    continue;
                 }
-                m_pendingFrames.emplace_back(packet.begin(), packet.begin() + static_cast<std::ptrdiff_t>(size));
-                flushReceiveQueue();
-                raiseQueueInterrupt(static_cast<std::uint16_t>(QueueIndex::Receive));
-            });
+                received = queuePair.backend->readv(segments); // Zero-copy scatter into guest RAM.
+            } else {
+                if (bounce.size() < MaxFrameSize + backendHeaderSize())
+                    bounce.resize(MaxFrameSize + backendHeaderSize());
+                const std::size_t got = queuePair.backend->read(bounce);
+                if (got != 0)
+                    received = copyFrameToGuest(held, { bounce.data(), got }, scratch);
+            }
+
+            if (received == 0)
+                break; // No frame waiting; keep the buffer for next time.
+
+            withQueue(rxIndex, [&] { queue(rxIndex).pushUsed(held, static_cast<std::uint32_t>(received)); });
+            haveHeld = false;
+            delivered = true;
         }
 
-        if (!madeProgress)
-            waitForReadableDescriptor(m_backend->descriptor());
+        if (delivered)
+            withQueue(rxIndex, [&] { raiseQueueInterrupt(rxIndex); });
     }
 }
 
-void VirtioNet::stopReceiveLoop()
+void VirtioNet::stopReceiveLoops()
 {
-    m_stopReceiveThread.store(true, std::memory_order_release);
-    if (m_receiveThread.joinable())
-        m_receiveThread.join();
+    m_stopReceiveThreads.store(true, std::memory_order_release);
+    for (std::unique_ptr<QueuePair>& pair : m_pairs) {
+        pair->bufferPosted.notify_one();
+        if (pair->receiveThread.joinable())
+            pair->receiveThread.join();
+    }
 }
 
-void VirtioNet::processReceiveQueue(VirtQueue& virtQueue)
+void VirtioNet::buildWritableSegments(const VirtQueueRequest& request, std::vector<NetSegment>& segments) const
 {
-    while (std::optional<VirtQueueRequest> request = virtQueue.popAvailable())
-        m_receiveRequests.push_back(std::move(*request));
-    flushReceiveQueue();
+    segments.clear();
+    const std::span<std::uint8_t> ram = guestRam();
+    for (const VirtQueueDescriptor& descriptor : request.descriptors) {
+        if (!descriptor.isWritable() || descriptor.length == 0)
+            continue;
+        if (descriptor.address > ram.size() || descriptor.length > ram.size() - descriptor.address) {
+            segments.clear();
+            return;
+        }
+        segments.push_back({ ram.data() + descriptor.address, descriptor.length });
+    }
 }
 
-void VirtioNet::processTransmitQueue(VirtQueue& virtQueue)
+std::size_t VirtioNet::copyFrameToGuest(const VirtQueueRequest& request, std::span<const std::uint8_t> frame, std::vector<std::uint8_t>& scratch) const
 {
-    while (std::optional<VirtQueueRequest> request = virtQueue.popAvailable()) {
-        const bool ok = transmitFrame(virtQueue, *request);
-        if (!ok && m_txDropped++ == 0)
+    // Reached only on a header-size mismatch (legacy guest, no VERSION_1): the
+    // backend header is 12 bytes but the virtio header is 10, so drop the extra 2.
+    if (frame.size() < MergeableHeaderSize)
+        return 0;
+    scratch.clear();
+    scratch.insert(scratch.end(), frame.begin(), frame.begin() + BaseHeaderSize);
+    scratch.insert(scratch.end(), frame.begin() + MergeableHeaderSize, frame.end());
+
+    const std::span<std::uint8_t> ram = guestRam();
+    std::size_t copied = 0;
+    for (const VirtQueueDescriptor& descriptor : request.descriptors) {
+        if (!descriptor.isWritable() || descriptor.length == 0)
+            continue;
+        if (copied >= scratch.size())
+            break;
+        if (descriptor.address > ram.size() || descriptor.length > ram.size() - descriptor.address)
+            return 0;
+        const std::size_t n = std::min<std::size_t>(descriptor.length, scratch.size() - copied);
+        std::memcpy(ram.data() + descriptor.address, scratch.data() + copied, n);
+        copied += n;
+    }
+    return copied;
+}
+
+void VirtioNet::processTransmitQueue(std::uint16_t pair, VirtQueue& virtQueue)
+{
+    VirtQueueRequest request;
+    while (virtQueue.popAvailable(request)) {
+        const bool ok = transmitFrame(pair, virtQueue, request);
+        if (!ok && m_txDropped.fetch_add(1, std::memory_order_relaxed) == 0)
             logWarning("virtio-net: dropping transmit frames because the TAP backend is not writable or the guest packet is malformed");
-        virtQueue.pushUsed(*request, 0);
+        virtQueue.pushUsed(request, 0);
     }
 }
 
-void VirtioNet::processControlQueue(VirtQueue& virtQueue)
+bool VirtioNet::transmitFrame(std::uint16_t pair, VirtQueue& virtQueue, const VirtQueueRequest& request)
 {
-    while (std::optional<VirtQueueRequest> request = virtQueue.popAvailable()) {
-        static_cast<void>(handleControlCommand(virtQueue, *request));
-        virtQueue.pushUsed(*request, 1);
-    }
-}
+    NetworkBackend& backend = *m_pairs[pair]->backend;
 
-void VirtioNet::flushReceiveQueue()
-{
-    VirtQueue& receiveQueue = queue(static_cast<std::uint16_t>(QueueIndex::Receive));
-    while (!m_pendingFrames.empty() && !m_receiveRequests.empty()) {
-        VirtQueueRequest request = std::move(m_receiveRequests.front());
-        std::size_t requiredLength = m_pendingFrames.front().size();
-        if (m_backend->virtioNetHeaderSize() == MergeableHeaderSize && virtioHeaderSize() == BaseHeaderSize) {
-            if (requiredLength < MergeableHeaderSize)
-                break;
-            requiredLength -= 2;
-        } else if (m_backend->virtioNetHeaderSize() != virtioHeaderSize()) {
-            break;
+    if (backendHeaderSize() == virtioHeaderSize()) {
+        // Zero-copy gather straight from the guest's readable descriptors.
+        std::vector<NetSegment>& segments = m_pairs[pair]->txSegments;
+        segments.clear();
+        std::size_t total = 0;
+        const std::span<std::uint8_t> ram = guestRam();
+        for (const VirtQueueDescriptor& descriptor : request.descriptors) {
+            if (descriptor.isWritable() || descriptor.length == 0)
+                continue;
+            if (descriptor.address > ram.size() || descriptor.length > ram.size() - descriptor.address)
+                return false;
+            segments.push_back({ ram.data() + descriptor.address, descriptor.length });
+            total += descriptor.length;
         }
-        if (writableBytes(request) < requiredLength)
-            break;
-
-        m_receiveRequests.pop_front();
-        std::vector<std::uint8_t> frame = std::move(m_pendingFrames.front());
-        m_pendingFrames.pop_front();
-
-        const std::uint32_t usedLength = receiveFrame(receiveQueue, request, frame);
-        receiveQueue.pushUsed(request, usedLength);
+        if (total <= virtioHeaderSize() || total > MaxFrameSize + virtioHeaderSize())
+            return false;
+        return backend.writev(segments);
     }
-}
 
-bool VirtioNet::transmitFrame(VirtQueue& virtQueue, const VirtQueueRequest& request)
-{
+    // Header mismatch (legacy guest): gather + adjust through a buffer.
     std::vector<std::uint8_t> bytes;
-    bytes.reserve(MaxFrameSize + m_backend->virtioNetHeaderSize());
+    bytes.reserve(MaxFrameSize + backendHeaderSize());
     if (!appendReadableBytes(virtQueue, request, 0, MaxFrameSize + virtioHeaderSize(), bytes))
         return false;
     if (bytes.size() <= virtioHeaderSize() || bytes.size() > MaxFrameSize + virtioHeaderSize())
         return false;
 
-    if (m_backend->virtioNetHeaderSize() == virtioHeaderSize())
-        return m_backend->write(bytes);
-
-    if (m_backend->virtioNetHeaderSize() == MergeableHeaderSize && virtioHeaderSize() == BaseHeaderSize) {
+    if (backendHeaderSize() == MergeableHeaderSize && virtioHeaderSize() == BaseHeaderSize) {
         std::vector<std::uint8_t> packet;
         packet.reserve(bytes.size() + 2);
         packet.insert(packet.end(), bytes.begin(), bytes.begin() + BaseHeaderSize);
-        appendLe16(packet, 0);
+        packet.push_back(0);
+        packet.push_back(0);
         packet.insert(packet.end(), bytes.begin() + BaseHeaderSize, bytes.end());
-        return m_backend->write(packet);
+        return backend.write(packet);
     }
-
     return false;
 }
 
-std::uint32_t VirtioNet::receiveFrame(VirtQueue& virtQueue, const VirtQueueRequest& request, std::span<const std::uint8_t> frame)
+void VirtioNet::processControlQueue(VirtQueue& virtQueue)
 {
-    std::vector<std::uint8_t> bytes;
-    bytes.reserve(frame.size());
-    if (m_backend->virtioNetHeaderSize() == virtioHeaderSize()) {
-        bytes.insert(bytes.end(), frame.begin(), frame.end());
-    } else if (m_backend->virtioNetHeaderSize() == MergeableHeaderSize && virtioHeaderSize() == BaseHeaderSize) {
-        if (frame.size() < MergeableHeaderSize)
-            return 0;
-        bytes.insert(bytes.end(), frame.begin(), frame.begin() + BaseHeaderSize);
-        bytes.insert(bytes.end(), frame.begin() + MergeableHeaderSize, frame.end());
+    VirtQueueRequest request;
+    while (virtQueue.popAvailable(request))
+        static_cast<void>(handleControlCommand(virtQueue, request));
+}
+
+void VirtioNet::setActiveQueuePairs(std::uint16_t pairs)
+{
+    std::lock_guard lock(m_stateMutex);
+    const std::uint16_t target = std::clamp<std::uint16_t>(pairs, 1, m_queuePairs);
+    if (target == m_activePairs)
+        return;
+
+    if (target > m_activePairs) {
+        for (std::uint16_t i = m_activePairs; i < target; ++i)
+            m_pairs[i]->backend->setQueueActive(true);
     } else {
-        return 0;
+        for (std::uint16_t i = target; i < m_activePairs; ++i)
+            m_pairs[i]->backend->setQueueActive(false);
     }
-
-    if (mergeableRxBuffers())
-        writeLe16(bytes, 10, 1);
-
-    if (!copyToWritableDescriptors(virtQueue, request, bytes))
-        return 0;
-    return static_cast<std::uint32_t>(bytes.size());
+    m_activePairs = target;
 }
 
 bool VirtioNet::handleControlCommand(VirtQueue& virtQueue, const VirtQueueRequest& request)
 {
     std::vector<std::uint8_t> command;
-    if (!appendReadableBytes(virtQueue, request, 0, MaxControlBytes, command))
+    if (!appendReadableBytes(virtQueue, request, 0, 4096, command))
         return false;
-    if (command.size() < 2 || command.size() > MaxControlBytes)
+    if (command.size() < 2 || command.size() > 4096)
         return false;
 
     std::uint8_t status = CtrlOk;
@@ -355,7 +432,14 @@ bool VirtioNet::handleControlCommand(VirtQueue& virtQueue, const VirtQueueReques
     const std::uint8_t commandId = command[1];
 
     if (clazz == CtrlClassMac && commandId == CtrlMacAddrSet && command.size() >= 8) {
+        std::lock_guard lock(m_stateMutex);
         std::copy_n(command.begin() + 2, m_mac.size(), m_mac.begin());
+    } else if (clazz == CtrlClassMq && commandId == CtrlMqVqPairsSet && command.size() >= 4) {
+        const std::uint16_t pairs = static_cast<std::uint16_t>(command[2] | (command[3] << 8));
+        if (pairs >= 1 && pairs <= m_queuePairs)
+            setActiveQueuePairs(pairs);
+        else
+            status = CtrlErr;
     } else if (clazz == CtrlClassMq) {
         status = CtrlErr;
     } else if (clazz == CtrlClassRx
@@ -373,8 +457,10 @@ bool VirtioNet::handleControlCommand(VirtQueue& virtQueue, const VirtQueueReques
         if (!descriptor.isWritable() || descriptor.length == 0)
             continue;
         virtQueue.writeObject<std::uint8_t>(descriptor.address, status);
+        virtQueue.pushUsed(request, 1);
         return true;
     }
+    virtQueue.pushUsed(request, 0);
     return false;
 }
 
@@ -386,32 +472,6 @@ std::uint16_t VirtioNet::virtioHeaderSize() const
 bool VirtioNet::mergeableRxBuffers() const
 {
     return (driverFeatures() & FeatureMrgRxbuf) != 0;
-}
-
-std::size_t VirtioNet::writableBytes(const VirtQueueRequest& request) const
-{
-    std::size_t size = 0;
-    for (const VirtQueueDescriptor& descriptor : request.descriptors) {
-        if (descriptor.isWritable())
-            size += descriptor.length;
-    }
-    return size;
-}
-
-bool VirtioNet::copyToWritableDescriptors(VirtQueue& virtQueue, const VirtQueueRequest& request, std::span<const std::uint8_t> bytes)
-{
-    std::size_t copied = 0;
-    for (const VirtQueueDescriptor& descriptor : request.descriptors) {
-        if (!descriptor.isWritable())
-            continue;
-        const std::size_t count = std::min<std::size_t>(descriptor.length, bytes.size() - copied);
-        if (count != 0 && !virtQueue.write(descriptor.address, bytes.subspan(copied, count)))
-            return false;
-        copied += count;
-        if (copied == bytes.size())
-            return true;
-    }
-    return copied == bytes.size();
 }
 
 bool VirtioNet::appendReadableBytes(VirtQueue& virtQueue, const VirtQueueRequest& request, std::size_t skipBytes, std::size_t maxBytes, std::vector<std::uint8_t>& bytes)

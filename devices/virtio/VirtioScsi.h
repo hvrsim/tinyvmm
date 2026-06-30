@@ -42,10 +42,14 @@ private:
 
     // A SCSI request whose data transfer is being serviced asynchronously by the
     // BlockPool. The completion finalises the response in the writable buffers and
-    // publishes it to the used ring.
+    // A SCSI request whose data transfer is being serviced asynchronously by the
+    // BlockPool. The completion finalises the response in the writable buffers and
+    // publishes it to the used ring. Only the ring identifiers are kept (not the
+    // descriptor list), so the popped request can be reused without allocating.
     struct PendingRequest {
         std::uint16_t queueIndex { 0 };
-        VirtQueueRequest request;
+        std::uint16_t head { 0 };
+        std::uint16_t ringDescriptors { 1 };
         std::vector<BlockSegment> writable; // Full device-writable stream (response header + data-in).
         std::uint32_t dataInLength { 0 }; // Bytes the pool transfers into data-in (reads) or 0.
         std::uint32_t dataInCapacity { 0 };
@@ -60,8 +64,8 @@ private:
 
     // Returns true if the request was dispatched asynchronously (its used entry
     // will be published by the completion), false if it was completed inline.
-    [[nodiscard]] bool handleRequest(std::uint16_t queueIndex, VirtQueue& queue, VirtQueueRequest request);
-    [[nodiscard]] bool submitIo(std::uint16_t queueIndex, VirtQueueRequest& request,
+    [[nodiscard]] bool handleRequest(std::uint16_t queueIndex, VirtQueue& queue, const VirtQueueRequest& request);
+    [[nodiscard]] bool submitIo(std::uint16_t queueIndex, const VirtQueueRequest& request,
         std::span<const BlockSegment> writable, std::vector<BlockSegment> ioSegments,
         BlockOpType type, std::uint64_t offset, std::uint32_t dataInLength, std::uint32_t dataInCapacity);
     void finishIo(PendingRequest& pending, bool success);
@@ -71,7 +75,7 @@ private:
     [[nodiscard]] std::uint8_t executeCommand(std::span<const std::uint8_t> cdb,
         std::vector<std::uint8_t>& dataIn, std::array<std::uint8_t, 18>& sense) const;
 
-    void completeInline(VirtQueue& queue, VirtQueueRequest& request, std::span<const BlockSegment> writable,
+    void completeInline(VirtQueue& queue, const VirtQueueRequest& request, std::span<const BlockSegment> writable,
         std::uint8_t status, std::span<const std::uint8_t> sense, std::span<const std::uint8_t> dataIn,
         std::uint32_t dataInCapacity);
 

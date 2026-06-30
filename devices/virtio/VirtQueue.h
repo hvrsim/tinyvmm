@@ -1,8 +1,9 @@
 #pragma once
 
+#include "devices/virtio/VirtioFeatures.h"
+
 #include <cstdint>
 #include <cstring>
-#include <optional>
 #include <span>
 #include <vector>
 
@@ -17,8 +18,9 @@ struct VirtQueueDescriptor {
     std::uint16_t flags { 0 };
     std::uint16_t next { 0 };
 
-    [[nodiscard]] bool hasNext() const;
-    [[nodiscard]] bool isWritable() const;
+    // Inlined: these are called per descriptor on the data path.
+    [[nodiscard]] bool hasNext() const { return (flags & VirtqDescFlag::Next) != 0; }
+    [[nodiscard]] bool isWritable() const { return (flags & VirtqDescFlag::Write) != 0; }
 };
 
 // One available buffer chain handed to a device. head is the split head index or
@@ -55,7 +57,7 @@ public:
     [[nodiscard]] std::uint64_t deviceArea() const { return m_deviceArea; }
     [[nodiscard]] std::uint16_t notifyOffset() const { return 0; }
 
-    [[nodiscard]] std::optional<VirtQueueRequest> popAvailable();
+    [[nodiscard]] bool popAvailable(VirtQueueRequest& request);
     void pushUsed(const VirtQueueRequest& request, std::uint32_t length);
 
     // Whether a used-buffer notification (interrupt) is warranted given the
@@ -88,13 +90,18 @@ private:
     [[nodiscard]] bool ready() const;
 
     // Split ring.
-    [[nodiscard]] std::optional<VirtQueueRequest> popSplit();
+    [[nodiscard]] bool popSplit(VirtQueueRequest& request);
     void pushUsedSplit(const VirtQueueRequest& request, std::uint32_t length);
     [[nodiscard]] bool shouldInterruptSplit();
     [[nodiscard]] VirtQueueDescriptor readSplitDescriptor(std::uint64_t tableBase, std::uint16_t index) const;
 
+    // Reads a 16-byte descriptor straight from guest RAM with no bounds check;
+    // only valid for offsets already proven in-range (e.g. an indirect table that
+    // contains() has validated as a whole).
+    [[nodiscard]] VirtQueueDescriptor descriptorAt(std::uint64_t base) const;
+
     // Packed ring.
-    [[nodiscard]] std::optional<VirtQueueRequest> popPacked();
+    [[nodiscard]] bool popPacked(VirtQueueRequest& request);
     void pushUsedPacked(const VirtQueueRequest& request, std::uint32_t length);
     [[nodiscard]] bool shouldInterruptPacked();
     [[nodiscard]] bool packedDescriptorAvailable(std::uint16_t flags) const;

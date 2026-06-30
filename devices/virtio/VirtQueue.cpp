@@ -22,16 +22,6 @@ namespace {
 
 } // namespace
 
-bool VirtQueueDescriptor::hasNext() const
-{
-    return (flags & VirtqDescFlag::Next) != 0;
-}
-
-bool VirtQueueDescriptor::isWritable() const
-{
-    return (flags & VirtqDescFlag::Write) != 0;
-}
-
 VirtQueue::VirtQueue(std::span<std::uint8_t> guestRam, std::uint16_t size)
     : m_guestRam(guestRam)
     , m_size(size)
@@ -118,11 +108,11 @@ bool VirtQueue::ready() const
     return m_enabled && m_size != 0 && m_descriptorArea != 0 && m_driverArea != 0 && m_deviceArea != 0;
 }
 
-std::optional<VirtQueueRequest> VirtQueue::popAvailable()
+bool VirtQueue::popAvailable(VirtQueueRequest& request)
 {
     if (!ready())
-        return std::nullopt;
-    return m_packed ? popPacked() : popSplit();
+        return false;
+    return m_packed ? popPacked(request) : popSplit(request);
 }
 
 void VirtQueue::pushUsed(const VirtQueueRequest& request, std::uint32_t length)
@@ -173,13 +163,17 @@ bool VirtQueue::expandIndirect(const VirtQueueDescriptor& indirect, std::vector<
     if (m_packed) {
         // Packed indirect tables are a flat array consumed in order; NEXT is not
         // used and the id field is ignored (the ring descriptor carries the id).
+        // Note the packed layout puts flags at offset 14 (id is at 12), unlike the
+        // split layout descriptorAt() decodes, so read the fields directly here.
         for (std::uint32_t i = 0; i < count; ++i) {
-            const std::uint64_t base = indirect.address + static_cast<std::uint64_t>(i) * PackedDescriptorSize;
-            const std::uint16_t flags = readObject<std::uint16_t>(base + 14);
-            out.push_back({ readObject<std::uint64_t>(base),
-                readObject<std::uint32_t>(base + 8),
-                static_cast<std::uint16_t>(flags & VirtqDescFlag::Write),
-                0 });
+            const std::uint8_t* source = m_guestRam.data() + indirect.address + static_cast<std::uint64_t>(i) * PackedDescriptorSize;
+            std::uint64_t address = 0;
+            std::uint32_t length = 0;
+            std::uint16_t flags = 0;
+            std::memcpy(&address, source, 8);
+            std::memcpy(&length, source + 8, 4);
+            std::memcpy(&flags, source + 14, 2);
+            out.push_back({ address, length, static_cast<std::uint16_t>(flags & VirtqDescFlag::Write), 0 });
         }
         return true;
     }
@@ -189,7 +183,7 @@ bool VirtQueue::expandIndirect(const VirtQueueDescriptor& indirect, std::vector<
     for (std::uint32_t guard = 0; guard < count; ++guard) {
         if (index >= count)
             return false;
-        const VirtQueueDescriptor descriptor = readSplitDescriptor(indirect.address, static_cast<std::uint16_t>(index));
+        const VirtQueueDescriptor descriptor = descriptorAt(indirect.address + static_cast<std::uint64_t>(index) * SplitDescriptorSize);
         out.push_back({ descriptor.address,
             descriptor.length,
             static_cast<std::uint16_t>(descriptor.flags & VirtqDescFlag::Write),
@@ -205,6 +199,19 @@ bool VirtQueue::expandIndirect(const VirtQueueDescriptor& indirect, std::vector<
 // Split ring
 // ---------------------------------------------------------------------------
 
+VirtQueueDescriptor VirtQueue::descriptorAt(std::uint64_t base) const
+{
+    // The caller has already proven base..base+16 lies within guest RAM, so this
+    // skips the per-field bounds checks readObject would otherwise repeat.
+    VirtQueueDescriptor descriptor {};
+    const std::uint8_t* source = m_guestRam.data() + base;
+    std::memcpy(&descriptor.address, source, 8);
+    std::memcpy(&descriptor.length, source + 8, 4);
+    std::memcpy(&descriptor.flags, source + 12, 2);
+    std::memcpy(&descriptor.next, source + 14, 2);
+    return descriptor;
+}
+
 VirtQueueDescriptor VirtQueue::readSplitDescriptor(std::uint64_t tableBase, std::uint16_t index) const
 {
     const std::uint64_t base = tableBase + static_cast<std::uint64_t>(index) * SplitDescriptorSize;
@@ -216,45 +223,46 @@ VirtQueueDescriptor VirtQueue::readSplitDescriptor(std::uint64_t tableBase, std:
     };
 }
 
-std::optional<VirtQueueRequest> VirtQueue::popSplit()
+bool VirtQueue::popSplit(VirtQueueRequest& request)
 {
     std::atomic_thread_fence(std::memory_order_acquire);
     const std::uint16_t availableIndex = readObject<std::uint16_t>(m_driverArea + 2);
     if (m_lastAvailableIndex == availableIndex) {
         primeDriverNotifications();
-        return std::nullopt;
+        return false;
     }
 
     const std::uint16_t ringSlot = static_cast<std::uint16_t>(m_lastAvailableIndex % m_size);
     const std::uint16_t head = readObject<std::uint16_t>(m_driverArea + 4 + static_cast<std::uint64_t>(ringSlot) * 2);
     ++m_lastAvailableIndex;
     if (head >= m_size)
-        return std::nullopt;
+        return false;
 
-    VirtQueueRequest request;
+    // The caller reuses request across calls, so clear() keeps the descriptor
+    // vector's capacity and avoids a per-request heap allocation.
     request.head = head;
     request.ringDescriptors = 1;
-    request.descriptors.reserve(8);
+    request.descriptors.clear();
 
     std::uint16_t index = head;
     for (std::uint16_t guard = 0; guard < m_size; ++guard) {
         if (index >= m_size)
-            return std::nullopt;
+            return false;
 
         const VirtQueueDescriptor descriptor = readSplitDescriptor(m_descriptorArea, index);
         if (descriptor.flags & VirtqDescFlag::Indirect) {
             if (!expandIndirect(descriptor, request.descriptors))
-                return std::nullopt;
-            return request; // An indirect descriptor is the whole chain.
+                return false;
+            return true; // An indirect descriptor is the whole chain.
         }
 
         request.descriptors.push_back(descriptor);
         if (!descriptor.hasNext())
-            return request;
+            return true;
         index = descriptor.next;
     }
 
-    return std::nullopt;
+    return false;
 }
 
 void VirtQueue::pushUsedSplit(const VirtQueueRequest& request, std::uint32_t length)
@@ -300,17 +308,16 @@ bool VirtQueue::packedDescriptorAvailable(std::uint16_t flags) const
     return (avail != used) && (avail == m_availWrap);
 }
 
-std::optional<VirtQueueRequest> VirtQueue::popPacked()
+bool VirtQueue::popPacked(VirtQueueRequest& request)
 {
     const std::uint16_t headFlags = readObject<std::uint16_t>(m_descriptorArea + static_cast<std::uint64_t>(m_availPosition) * PackedDescriptorSize + 14);
     if (!packedDescriptorAvailable(headFlags)) {
         primeDriverNotifications();
-        return std::nullopt;
+        return false;
     }
     std::atomic_thread_fence(std::memory_order_acquire);
 
-    VirtQueueRequest request;
-    request.descriptors.reserve(8);
+    request.descriptors.clear();
 
     std::uint16_t position = m_availPosition;
     bool wrap = m_availWrap;
@@ -332,7 +339,7 @@ std::optional<VirtQueueRequest> VirtQueue::popPacked()
 
         if (flags & VirtqDescFlag::Indirect) {
             if (!expandIndirect({ address, length, static_cast<std::uint16_t>(flags & VirtqDescFlag::Write), 0 }, request.descriptors))
-                return std::nullopt;
+                return false;
             break;
         }
 
@@ -345,7 +352,7 @@ std::optional<VirtQueueRequest> VirtQueue::popPacked()
     request.ringDescriptors = descriptorCount;
     m_availPosition = position;
     m_availWrap = wrap;
-    return request;
+    return true;
 }
 
 void VirtQueue::pushUsedPacked(const VirtQueueRequest& request, std::uint32_t length)

@@ -180,7 +180,10 @@ file order (one SCSI target per PCI function); a `.iso` filepath is presented
 read-only with 2048-byte blocks regardless of the `read-only` key. `[serial.0]`
 through `[serial.3]` map to the standard x86 COM ports. The optional `[net]`
 section attaches a virtio-net PCI function to an existing Linux TAP interface,
-with `mac-address = "xx:xx:xx:xx:xx:xx"` overriding the default MAC address.
+with `mac-address = "xx:xx:xx:xx:xx:xx"` overriding the default MAC address. The
+NIC is multiqueue: it opens one `IFF_MULTI_QUEUE` TAP queue and exposes one
+virtqueue pair per guest CPU (capped), so receive and transmit scale across
+cores, with the active pair count negotiated through the control queue.
 `[logging]` accepts `enabled`, `output`, and `level` (`info`, `warn`, or
 `error`) and uses the same `stdio`/path output model as serial devices. Enabled
 serial ports and logging must each use a unique output. `boot.cmdline` can be

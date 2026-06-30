@@ -746,8 +746,14 @@ int runVirtualMachine(VmConfig config)
 
     std::unique_ptr<VirtioNet> net;
     if (config.network.enabled) {
+        // Request one virtqueue pair and TAP queue per guest CPU (capped); the
+        // backend may return fewer queues if the TAP is not multiqueue-capable.
+        const auto desiredPairs = static_cast<std::uint16_t>(
+            std::min<std::uint32_t>(std::max<std::uint32_t>(config.machine.cpuCount, 1), VirtioNet::MaxQueuePairs));
+        auto backends = createTapNetworkBackends(config.network.tapName, desiredPairs);
+        const auto netQueuePairs = static_cast<std::uint16_t>(backends.size());
         net = std::make_unique<VirtioNet>(
-            createTapNetworkBackend(config.network.tapName), machine.guestRam(), machine.msiController(), config.network.mac);
+            std::move(backends), netQueuePairs, machine.guestRam(), machine.msiController(), config.network.mac);
         pciHostBridge.addDevice(0, allocatePciDevice(nextPciDevice), 0, *net);
     }
 

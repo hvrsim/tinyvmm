@@ -293,11 +293,12 @@ void VirtioScsi::resetDevice()
 void VirtioScsi::processControlQueue(std::uint16_t queueIndex, VirtQueue& queue)
 {
     bool interrupt = false;
-    while (std::optional<VirtQueueRequest> request = queue.popAvailable()) {
+    VirtQueueRequest request;
+    while (queue.popAvailable(request)) {
         // A zeroed writable area reports VIRTIO_SCSI_S_OK / FUNCTION COMPLETE for
         // both the task-management and async-notification response layouts.
         std::uint32_t written = 0;
-        for (const VirtQueueDescriptor& descriptor : request->descriptors) {
+        for (const VirtQueueDescriptor& descriptor : request.descriptors) {
             if (!descriptor.isWritable() || descriptor.length == 0)
                 continue;
             const std::span<std::uint8_t> bytes = queue.writableBytes(descriptor.address, descriptor.length);
@@ -305,7 +306,7 @@ void VirtioScsi::processControlQueue(std::uint16_t queueIndex, VirtQueue& queue)
                 std::fill(bytes.begin(), bytes.end(), std::uint8_t { 0 });
             written += descriptor.length;
         }
-        queue.pushUsed(*request, written);
+        queue.pushUsed(request, written);
         interrupt = true;
     }
     if (interrupt)
@@ -315,15 +316,16 @@ void VirtioScsi::processControlQueue(std::uint16_t queueIndex, VirtQueue& queue)
 void VirtioScsi::processRequestQueue(std::uint16_t queueIndex, VirtQueue& queue)
 {
     bool interrupt = false;
-    while (std::optional<VirtQueueRequest> request = queue.popAvailable()) {
-        if (!handleRequest(queueIndex, queue, std::move(*request)))
+    VirtQueueRequest request;
+    while (queue.popAvailable(request)) {
+        if (!handleRequest(queueIndex, queue, request))
             interrupt = true;
     }
     if (interrupt)
         raiseQueueInterrupt(queueIndex);
 }
 
-bool VirtioScsi::handleRequest(std::uint16_t queueIndex, VirtQueue& queue, VirtQueueRequest request)
+bool VirtioScsi::handleRequest(std::uint16_t queueIndex, VirtQueue& queue, const VirtQueueRequest& request)
 {
     std::vector<BlockSegment> readable;
     std::vector<BlockSegment> writable;
@@ -453,13 +455,14 @@ bool VirtioScsi::handleRequest(std::uint16_t queueIndex, VirtQueue& queue, VirtQ
     return false;
 }
 
-bool VirtioScsi::submitIo(std::uint16_t queueIndex, VirtQueueRequest& request, std::span<const BlockSegment> writable,
+bool VirtioScsi::submitIo(std::uint16_t queueIndex, const VirtQueueRequest& request, std::span<const BlockSegment> writable,
     std::vector<BlockSegment> ioSegments, BlockOpType type, std::uint64_t offset, std::uint32_t dataInLength,
     std::uint32_t dataInCapacity)
 {
     auto pending = std::make_shared<PendingRequest>();
     pending->queueIndex = queueIndex;
-    pending->request = std::move(request);
+    pending->head = request.head;
+    pending->ringDescriptors = request.ringDescriptors;
     pending->writable.assign(writable.begin(), writable.end());
     pending->dataInLength = dataInLength;
     pending->dataInCapacity = dataInCapacity;
@@ -482,10 +485,14 @@ void VirtioScsi::finishIo(PendingRequest& pending, bool success)
     const std::span<const std::uint8_t> senseSpan = success ? std::span<const std::uint8_t> {} : std::span<const std::uint8_t> { sense };
 
     writeResponseHeader(pending.writable, status, senseSpan, pending.dataInCapacity - dataIn);
-    completeRequest(pending.queueIndex, pending.request, ResponseHeaderSize + dataIn);
+
+    VirtQueueRequest completion;
+    completion.head = pending.head;
+    completion.ringDescriptors = pending.ringDescriptors;
+    completeRequest(pending.queueIndex, completion, ResponseHeaderSize + dataIn);
 }
 
-void VirtioScsi::completeInline(VirtQueue& queue, VirtQueueRequest& request, std::span<const BlockSegment> writable,
+void VirtioScsi::completeInline(VirtQueue& queue, const VirtQueueRequest& request, std::span<const BlockSegment> writable,
     std::uint8_t status, std::span<const std::uint8_t> sense, std::span<const std::uint8_t> dataIn,
     std::uint32_t dataInCapacity)
 {
