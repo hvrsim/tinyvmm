@@ -33,11 +33,11 @@ public:
     [[nodiscard]] std::uint32_t configRead(std::uint16_t offset, std::uint8_t size) override;
     void configWrite(std::uint16_t offset, std::uint8_t size, std::uint32_t value) override;
     [[nodiscard]] std::uint8_t barCount() const override { return m_configSpace.barCount(); }
-    [[nodiscard]] PciBar bar(std::uint8_t index) const override { return m_configSpace.bar(index); }
-    void setBarBase(std::uint8_t index, std::uint64_t base) override { m_configSpace.setBarBase(index, base); }
-    [[nodiscard]] bool ioSpaceEnabled() const override { return m_configSpace.ioSpaceEnabled(); }
-    [[nodiscard]] bool memorySpaceEnabled() const override { return m_configSpace.memorySpaceEnabled(); }
-    [[nodiscard]] bool busMasterEnabled() const override { return m_configSpace.busMasterEnabled(); }
+    [[nodiscard]] PciBar bar(std::uint8_t index) const override;
+    void setBarBase(std::uint8_t index, std::uint64_t base) override;
+    [[nodiscard]] bool ioSpaceEnabled() const override;
+    [[nodiscard]] bool memorySpaceEnabled() const override;
+    [[nodiscard]] bool busMasterEnabled() const override;
 
     [[nodiscard]] std::uint64_t mmioRead(std::uint64_t offset, std::uint8_t size) override;
     void mmioWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value) override;

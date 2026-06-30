@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -12,6 +13,7 @@ class IoDevice;
 class IoBus {
 public:
     void registerDevice(std::uint16_t firstPort, std::uint16_t lastPort, IoDevice& device);
+    void freeze();
 
     [[nodiscard]] std::uint32_t read(std::uint16_t port, std::uint8_t size) const;
     void write(std::uint16_t port, std::uint8_t size, std::uint32_t value);
@@ -26,6 +28,7 @@ private:
     [[nodiscard]] IoDevice* deviceForPort(std::uint16_t port) const;
 
     std::vector<Mapping> m_mappings;
+    std::atomic_bool m_frozen { false };
 };
 
 } // namespace tinyvmm

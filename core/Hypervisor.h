@@ -35,7 +35,7 @@ public:
     virtual void createInterruptController() { }
 
     virtual void mapMemory(const MemoryRegion& region) = 0;
-    [[nodiscard]] virtual std::unique_ptr<Vcpu> createVcpu(IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config) = 0;
+    [[nodiscard]] virtual std::unique_ptr<Vcpu> createVcpu(std::uint32_t id, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config) = 0;
 };
 
 // Defined by platform/Backend.cpp. Throws std::exception on failure.

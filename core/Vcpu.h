@@ -4,6 +4,8 @@
 
 namespace tinyvmm {
 
+inline constexpr std::uint32_t MaxVcpuCount = 255;
+
 // Selects the initial architectural state a vCPU starts in.
 enum class CpuBootMode {
     FlatRealMode, // Real mode starting at guest physical address 0.
@@ -18,6 +20,7 @@ struct VcpuConfig {
     CpuBootMode bootMode { CpuBootMode::FlatRealMode };
     std::uint64_t entryPoint { 0 };
     std::uint64_t bootInfoAddress { 0 };
+    std::uint32_t cpuCount { 1 };
 };
 
 // Abstract virtual CPU. A backend-specific implementation drives the guest with

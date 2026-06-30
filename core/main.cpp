@@ -78,7 +78,6 @@ struct VmConfig {
     LoggingConfig logging;
     NetworkConfig network;
     BootKind bootKind { BootKind::Kernel };
-    std::uint32_t cpuCount { 1 };
 };
 
 struct ConfigParseState {
@@ -330,9 +329,9 @@ void parseSystemSection(ConfigParseState& state, const IniFile::Section& section
     }
 
     if (const IniFile::Entry* entry = findEntry(section, "cpus")) {
-        state.config.cpuCount = parseUnsigned<std::uint32_t>(entry->value, "system.cpus");
-        if (state.config.cpuCount == 0)
-            throw std::invalid_argument("system.cpus must be at least 1");
+        state.config.machine.cpuCount = parseUnsigned<std::uint32_t>(entry->value, "system.cpus");
+        if (state.config.machine.cpuCount == 0 || state.config.machine.cpuCount > MaxVcpuCount)
+            throw std::invalid_argument("system.cpus must be 1 through " + std::to_string(MaxVcpuCount));
         state.cpuCountSpecified = true;
     }
 }
@@ -568,7 +567,7 @@ void validateCpuConfig(const ConfigParseState& state)
         return;
 
     const unsigned hostCpus = std::thread::hardware_concurrency();
-    if (hostCpus != 0 && state.config.cpuCount > hostCpus)
+    if (hostCpus != 0 && state.config.machine.cpuCount > hostCpus)
         throw std::invalid_argument("system.cpus exceeds the host CPU count");
 }
 
@@ -643,9 +642,6 @@ void emitConfigWarnings(const VmConfig& config)
         logWarning("net.mac-address is a placeholder; using default {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     }
-
-    if (config.cpuCount > 1)
-        logWarning("system.cpus={} requested; tinyvmm currently starts one vCPU", config.cpuCount);
 }
 
 [[nodiscard]] LoggerConfig runtimeLoggerConfig(const LoggingConfig& logging)
@@ -734,8 +730,9 @@ int runVirtualMachine(VmConfig config)
     }
 
     const std::string_view bootName = config.bootKind == BootKind::Kernel ? "kernel" : "firmware";
-    logInfo("PVH-booting {} on the {} backend with {} MiB of RAM",
-        bootName, machine.hypervisorName(), config.machine.memorySizeBytes >> 20);
+    logInfo("PVH-booting {} on the {} backend with {} MiB of RAM and {} vCPU{}",
+        bootName, machine.hypervisorName(), config.machine.memorySizeBytes >> 20,
+        config.machine.cpuCount, config.machine.cpuCount == 1 ? "" : "s");
     machine.run();
     logInfo("guest halted");
     return EXIT_SUCCESS;

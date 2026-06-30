@@ -1,6 +1,5 @@
 #include "platform/kvm/KvmVcpu.h"
 
-#include "core/GuestExit.h"
 #include "core/IoBus.h"
 #include "core/MmioBus.h"
 #include "platform/kvm/KvmHypervisor.h"
@@ -21,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 namespace tinyvmm {
@@ -71,7 +71,7 @@ namespace {
 
 } // namespace
 
-std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config, KvmHypervisor* hypervisor)
+std::unique_ptr<Vcpu> KvmVcpu::create(std::uint32_t id, int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config, KvmHypervisor* hypervisor)
 {
     void* mapping = ::mmap(nullptr, mmapSize, PROT_READ | PROT_WRITE, MAP_SHARED, vcpuFd, 0);
     if (mapping == MAP_FAILED) {
@@ -79,26 +79,32 @@ std::unique_ptr<Vcpu> KvmVcpu::create(int vcpuFd, std::size_t mmapSize, IoBus& i
         throwErrno("mmap(kvm_run)");
     }
 
-    std::unique_ptr<KvmVcpu> vcpu(new KvmVcpu(vcpuFd, mmapSize, static_cast<::kvm_run*>(mapping), ioBus, mmioBus, hypervisor));
+    std::unique_ptr<KvmVcpu> vcpu(new KvmVcpu(id, vcpuFd, mmapSize, static_cast<::kvm_run*>(mapping), ioBus, mmioBus, hypervisor));
 
-    switch (config.bootMode) {
-    case CpuBootMode::FlatRealMode:
-        vcpu->resetToRealMode();
-        break;
-    case CpuBootMode::ResetVector:
-        // Keep KVM's architectural reset state (CS:IP = 0xF000:0xFFF0, i.e.
-        // linear 0xFFFFFFF0), which is where firmware expects to start.
-        break;
-    case CpuBootMode::Pvh32:
-        vcpu->setupPvh(config.entryPoint, config.bootInfoAddress);
-        break;
+    if (id == 0) {
+        switch (config.bootMode) {
+        case CpuBootMode::FlatRealMode:
+            vcpu->resetToRealMode();
+            break;
+        case CpuBootMode::ResetVector:
+            // Keep KVM's architectural reset state (CS:IP = 0xF000:0xFFF0, i.e.
+            // linear 0xFFFFFFF0), which is where firmware expects to start.
+            break;
+        case CpuBootMode::Pvh32:
+            vcpu->setupPvh(config.entryPoint, config.bootInfoAddress);
+            break;
+        }
+        vcpu->setMultiprocessorState(KVM_MP_STATE_RUNNABLE);
+    } else {
+        vcpu->setMultiprocessorState(KVM_MP_STATE_UNINITIALIZED);
     }
 
     return vcpu;
 }
 
-KvmVcpu::KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus, KvmHypervisor* hypervisor)
+KvmVcpu::KvmVcpu(std::uint32_t id, int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus, KvmHypervisor* hypervisor)
     : m_vcpuFd(vcpuFd)
+    , m_id(id)
     , m_mmapSize(mmapSize)
     , m_run(run)
     , m_ioBus(ioBus)
@@ -195,6 +201,15 @@ void KvmVcpu::setupPvh(std::uint64_t entryPoint, std::uint64_t bootInfoAddress)
         throwErrno("KVM_SET_REGS");
 }
 
+void KvmVcpu::setMultiprocessorState(std::uint32_t state)
+{
+    kvm_mp_state mpState {
+        .mp_state = state,
+    };
+    if (::ioctl(m_vcpuFd, KVM_SET_MP_STATE, &mpState) < 0)
+        throwErrno("KVM_SET_MP_STATE");
+}
+
 std::uint64_t KvmVcpu::instructionPointer() const
 {
     kvm_regs regs {};
@@ -226,7 +241,7 @@ void KvmVcpu::clearRunThread()
 
 void KvmVcpu::requestStop()
 {
-    m_stopRequested = true;
+    m_stopRequested.store(true, std::memory_order_release);
     if (m_run)
         m_run->immediate_exit = 1;
 
@@ -248,94 +263,96 @@ void KvmVcpu::run()
         ~RunThreadGuard() { vcpu.clearRunThread(); }
     } guard { *this };
 
-    try {
-        for (;;) {
-            if (m_stopRequested)
-                return;
+    for (;;) {
+        if (m_stopRequested.load(std::memory_order_acquire))
+            return;
 
-            if (::ioctl(m_vcpuFd, KVM_RUN, 0) < 0) {
-                if (errno == EINTR) {
-                    if (m_stopRequested)
-                        return;
-                    continue;
-                }
-                throwErrno("KVM_RUN");
-            }
-
-            if (m_stopRequested)
-                return;
-
-            if (traceEnabled()) {
-                if (m_run->exit_reason == KVM_EXIT_MMIO) {
-                    trace("[trace] MMIO {} addr={:#x} len={} rip={:#x}\n",
-                        m_run->mmio.is_write ? "write" : "read",
-                        m_run->mmio.phys_addr, m_run->mmio.len, instructionPointer());
-                } else {
-                    trace("[trace] exit={} rip={:#x}\n", m_run->exit_reason, instructionPointer());
-                }
-            }
-
-            switch (m_run->exit_reason) {
-            case KVM_EXIT_IO: {
-                auto* page = reinterpret_cast<std::uint8_t*>(m_run);
-                std::uint8_t* data = page + m_run->io.data_offset;
-                for (std::uint32_t i = 0; i < m_run->io.count; ++i) {
-                    std::uint8_t* slot = data + i * m_run->io.size;
-                    if (m_run->io.direction == KVM_EXIT_IO_OUT) {
-                        std::uint32_t value = 0;
-                        std::memcpy(&value, slot, m_run->io.size);
-                        if (traceEnabled())
-                            trace("[trace] IO out port={:#x} size={} count={} value={:#x} rip={:#x}\n",
-                                m_run->io.port, m_run->io.size, m_run->io.count, value, instructionPointer());
-                        m_ioBus.write(m_run->io.port, m_run->io.size, value);
-                    } else {
-                        std::uint32_t value = m_ioBus.read(m_run->io.port, m_run->io.size);
-                        std::memcpy(slot, &value, m_run->io.size);
-                        if (traceEnabled())
-                            trace("[trace] IO in port={:#x} size={} count={} value={:#x} rip={:#x}\n",
-                                m_run->io.port, m_run->io.size, m_run->io.count, value, instructionPointer());
-                    }
-                }
-                break;
-            }
-            case KVM_EXIT_MMIO: {
-                std::uint64_t value = 0;
-                if (m_run->mmio.is_write) {
-                    std::memcpy(&value, m_run->mmio.data, m_run->mmio.len);
-                    if (!m_mmioBus.tryWrite(m_run->mmio.phys_addr, m_run->mmio.len, value)) {
-                        // Unhandled MMIO write (e.g. read-only firmware flash
-                        // probe) is dropped.
-                    }
-                } else {
-                    if (!m_mmioBus.tryRead(m_run->mmio.phys_addr, m_run->mmio.len, value))
-                        value = ~std::uint64_t { 0 }; // Absent device reads as all-ones.
-                    std::memcpy(m_run->mmio.data, &value, m_run->mmio.len);
-                }
-                break;
-            }
-            case KVM_EXIT_HLT:
-                if (!m_hypervisor || !interruptsEnabled())
+        if (::ioctl(m_vcpuFd, KVM_RUN, 0) < 0) {
+            if (errno == EINTR || errno == EAGAIN) {
+                if (m_stopRequested.load(std::memory_order_acquire))
                     return;
-                m_hypervisor->waitForInterrupt();
-                break;
-            case KVM_EXIT_IOAPIC_EOI:
-                break;
-            case KVM_EXIT_SHUTDOWN:
-                throw std::runtime_error("guest entered shutdown state (triple fault) at rip "
-                    + std::to_string(instructionPointer()));
-            case KVM_EXIT_FAIL_ENTRY:
-                throw std::runtime_error("KVM_EXIT_FAIL_ENTRY, hardware_entry_failure_reason="
-                    + std::to_string(m_run->fail_entry.hardware_entry_failure_reason));
-            case KVM_EXIT_INTERNAL_ERROR:
-                throw std::runtime_error("KVM_EXIT_INTERNAL_ERROR, suberror="
-                    + std::to_string(m_run->internal.suberror));
-            default:
-                throw std::runtime_error("unhandled KVM exit reason " + std::to_string(m_run->exit_reason)
-                    + " at rip " + std::to_string(instructionPointer()));
+                if (errno == EAGAIN) {
+                    if (m_hypervisor)
+                        m_hypervisor->waitForInterrupt();
+                    else
+                        std::this_thread::yield();
+                }
+                continue;
+            }
+            throwErrno("KVM_RUN");
+        }
+
+        if (m_stopRequested.load(std::memory_order_acquire))
+            return;
+
+        if (traceEnabled()) {
+            if (m_run->exit_reason == KVM_EXIT_MMIO) {
+                trace("[trace] vcpu={} MMIO {} addr={:#x} len={} rip={:#x}\n",
+                    m_id, m_run->mmio.is_write ? "write" : "read",
+                    m_run->mmio.phys_addr, m_run->mmio.len, instructionPointer());
+            } else {
+                trace("[trace] vcpu={} exit={} rip={:#x}\n", m_id, m_run->exit_reason, instructionPointer());
             }
         }
-    } catch (const GuestExitRequested&) {
-        // A device (e.g. the debug-exit port) requested a clean shutdown.
+
+        switch (m_run->exit_reason) {
+        case KVM_EXIT_IO: {
+            auto* page = reinterpret_cast<std::uint8_t*>(m_run);
+            std::uint8_t* data = page + m_run->io.data_offset;
+            for (std::uint32_t i = 0; i < m_run->io.count; ++i) {
+                std::uint8_t* slot = data + i * m_run->io.size;
+                if (m_run->io.direction == KVM_EXIT_IO_OUT) {
+                    std::uint32_t value = 0;
+                    std::memcpy(&value, slot, m_run->io.size);
+                    if (traceEnabled())
+                        trace("[trace] vcpu={} IO out port={:#x} size={} count={} value={:#x} rip={:#x}\n",
+                            m_id, m_run->io.port, m_run->io.size, m_run->io.count, value, instructionPointer());
+                    m_ioBus.write(m_run->io.port, m_run->io.size, value);
+                } else {
+                    std::uint32_t value = m_ioBus.read(m_run->io.port, m_run->io.size);
+                    std::memcpy(slot, &value, m_run->io.size);
+                    if (traceEnabled())
+                        trace("[trace] vcpu={} IO in port={:#x} size={} count={} value={:#x} rip={:#x}\n",
+                            m_id, m_run->io.port, m_run->io.size, m_run->io.count, value, instructionPointer());
+                }
+            }
+            break;
+        }
+        case KVM_EXIT_MMIO: {
+            std::uint64_t value = 0;
+            if (m_run->mmio.is_write) {
+                std::memcpy(&value, m_run->mmio.data, m_run->mmio.len);
+                if (!m_mmioBus.tryWrite(m_run->mmio.phys_addr, m_run->mmio.len, value)) {
+                    // Unhandled MMIO write (e.g. read-only firmware flash
+                    // probe) is dropped.
+                }
+            } else {
+                if (!m_mmioBus.tryRead(m_run->mmio.phys_addr, m_run->mmio.len, value))
+                    value = ~std::uint64_t { 0 }; // Absent device reads as all-ones.
+                std::memcpy(m_run->mmio.data, &value, m_run->mmio.len);
+            }
+            break;
+        }
+        case KVM_EXIT_HLT:
+            if (!m_hypervisor || !interruptsEnabled())
+                return;
+            m_hypervisor->waitForInterrupt();
+            break;
+        case KVM_EXIT_IOAPIC_EOI:
+            break;
+        case KVM_EXIT_SHUTDOWN:
+            throw std::runtime_error("guest entered shutdown state (triple fault) at rip "
+                + std::to_string(instructionPointer()));
+        case KVM_EXIT_FAIL_ENTRY:
+            throw std::runtime_error("KVM_EXIT_FAIL_ENTRY, hardware_entry_failure_reason="
+                + std::to_string(m_run->fail_entry.hardware_entry_failure_reason));
+        case KVM_EXIT_INTERNAL_ERROR:
+            throw std::runtime_error("KVM_EXIT_INTERNAL_ERROR, suberror="
+                + std::to_string(m_run->internal.suberror));
+        default:
+            throw std::runtime_error("unhandled KVM exit reason " + std::to_string(m_run->exit_reason)
+                + " at rip " + std::to_string(instructionPointer()));
+        }
     }
 }
 

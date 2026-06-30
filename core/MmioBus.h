@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -13,6 +14,7 @@ class MmioDevice;
 class MmioBus {
 public:
     void registerDevice(std::uint64_t base, std::uint64_t size, MmioDevice& device);
+    void freeze();
 
     [[nodiscard]] bool tryRead(std::uint64_t address, std::uint8_t size, std::uint64_t& value) const;
     [[nodiscard]] bool tryWrite(std::uint64_t address, std::uint8_t size, std::uint64_t value);
@@ -27,6 +29,7 @@ private:
     [[nodiscard]] const Mapping* mappingFor(std::uint64_t address) const;
 
     std::vector<Mapping> m_mappings;
+    std::atomic_bool m_frozen { false };
 };
 
 } // namespace tinyvmm

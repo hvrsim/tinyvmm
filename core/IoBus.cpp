@@ -3,11 +3,20 @@
 #include "core/IoDevice.h"
 #include "core/Logging.h"
 
+#include <stdexcept>
+
 namespace tinyvmm {
 
 void IoBus::registerDevice(std::uint16_t firstPort, std::uint16_t lastPort, IoDevice& device)
 {
+    if (m_frozen.load(std::memory_order_acquire))
+        throw std::logic_error("cannot register an I/O device after the bus is frozen");
     m_mappings.push_back({ firstPort, lastPort, &device });
+}
+
+void IoBus::freeze()
+{
+    m_frozen.store(true, std::memory_order_release);
 }
 
 IoDevice* IoBus::deviceForPort(std::uint16_t port) const

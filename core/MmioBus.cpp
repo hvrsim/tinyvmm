@@ -2,11 +2,20 @@
 
 #include "core/MmioDevice.h"
 
+#include <stdexcept>
+
 namespace tinyvmm {
 
 void MmioBus::registerDevice(std::uint64_t base, std::uint64_t size, MmioDevice& device)
 {
+    if (m_frozen.load(std::memory_order_acquire))
+        throw std::logic_error("cannot register an MMIO device after the bus is frozen");
     m_mappings.push_back({ base, size, &device });
+}
+
+void MmioBus::freeze()
+{
+    m_frozen.store(true, std::memory_order_release);
 }
 
 const MmioBus::Mapping* MmioBus::mappingFor(std::uint64_t address) const

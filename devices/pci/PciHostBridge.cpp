@@ -4,6 +4,7 @@
 #include "core/PciDevice.h"
 
 #include <algorithm>
+#include <mutex>
 #include <stdexcept>
 
 namespace tinyvmm {
@@ -73,6 +74,8 @@ PciHostBridge::PciHostBridge()
 
 void PciHostBridge::addDevice(std::uint8_t bus, std::uint8_t device, std::uint8_t function, PciDevice& pciDevice)
 {
+    std::unique_lock lock(m_mutex);
+
     if (device >= DeviceCount || function >= FunctionsPerDevice)
         throw std::invalid_argument("invalid PCI bus/device/function");
 
@@ -98,6 +101,8 @@ PciDevice* PciHostBridge::deviceForAddress(std::uint32_t address) const
 
 std::uint32_t PciHostBridge::ioRead(std::uint16_t port, std::uint8_t size)
 {
+    std::shared_lock lock(m_mutex);
+
     if (port >= ConfigAddressPort && port < ConfigDataPort)
         return readBytes(m_configAddress, static_cast<std::uint8_t>(port - ConfigAddressPort), size);
 
@@ -111,6 +116,8 @@ std::uint32_t PciHostBridge::ioRead(std::uint16_t port, std::uint8_t size)
 
 void PciHostBridge::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value)
 {
+    std::unique_lock lock(m_mutex);
+
     if (port >= ConfigAddressPort && port < ConfigDataPort) {
         writeBytes(m_configAddress, static_cast<std::uint8_t>(port - ConfigAddressPort), size, value);
         return;
@@ -128,7 +135,11 @@ void PciHostBridge::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t
 
 std::uint64_t PciHostBridge::mmioRead(std::uint64_t offset, std::uint8_t size)
 {
-    const BarMapping* mapping = barMappingForAddress(MmioWindowBase + offset);
+    std::optional<BarMapping> mapping;
+    {
+        std::shared_lock lock(m_mutex);
+        mapping = barMappingForAddress(MmioWindowBase + offset);
+    }
     if (!mapping)
         return ~std::uint64_t { 0 };
     return mapping->mmioDevice->mmioRead(MmioWindowBase + offset - mapping->base, size);
@@ -136,7 +147,11 @@ std::uint64_t PciHostBridge::mmioRead(std::uint64_t offset, std::uint8_t size)
 
 void PciHostBridge::mmioWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value)
 {
-    const BarMapping* mapping = barMappingForAddress(MmioWindowBase + offset);
+    std::optional<BarMapping> mapping;
+    {
+        std::shared_lock lock(m_mutex);
+        mapping = barMappingForAddress(MmioWindowBase + offset);
+    }
     if (!mapping)
         return;
     mapping->mmioDevice->mmioWrite(MmioWindowBase + offset - mapping->base, size, value);
@@ -144,6 +159,8 @@ void PciHostBridge::mmioWrite(std::uint64_t offset, std::uint8_t size, std::uint
 
 std::uint64_t PciHostBridge::ecamRead(std::uint64_t offset, std::uint8_t size)
 {
+    std::shared_lock lock(m_mutex);
+
     if (!isValidAccessSize(size) || offset > EcamWindowSize || size > EcamWindowSize - offset)
         return allOnes(size);
 
@@ -162,6 +179,8 @@ std::uint64_t PciHostBridge::ecamRead(std::uint64_t offset, std::uint8_t size)
 
 void PciHostBridge::ecamWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value)
 {
+    std::unique_lock lock(m_mutex);
+
     if (!isValidAccessSize(size) || offset > EcamWindowSize || size > EcamWindowSize - offset)
         return;
 
@@ -191,18 +210,18 @@ PciDevice* PciHostBridge::deviceForBdf(std::uint8_t bus, std::uint8_t device, st
     return m_functions[functionIndex(bus, device, function)];
 }
 
-const PciHostBridge::BarMapping* PciHostBridge::barMappingForAddress(std::uint64_t address) const
+std::optional<PciHostBridge::BarMapping> PciHostBridge::barMappingForAddress(std::uint64_t address) const
 {
     if (address < MmioWindowBase || address >= MmioWindowBase + MmioWindowSize)
-        return nullptr;
+        return std::nullopt;
 
     const std::size_t pageIndex = static_cast<std::size_t>((address - MmioWindowBase) / BarPageSize);
     const BarMapping& mapping = m_barPageMap[pageIndex];
     if (!mapping.mmioDevice || !mapping.pciDevice->memorySpaceEnabled())
-        return nullptr;
+        return std::nullopt;
     if (address < mapping.base || address >= mapping.base + mapping.size)
-        return nullptr;
-    return &mapping;
+        return std::nullopt;
+    return mapping;
 }
 
 void PciHostBridge::assignBars(PciDevice& pciDevice)

@@ -1,6 +1,7 @@
 #include "core/Machine.h"
 
 #include "core/BootProtocol.h"
+#include "core/GuestExit.h"
 #include "core/IoDevice.h"
 #include "core/PciDevice.h"
 #include "core/PvhImage.h"
@@ -9,9 +10,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
+#include <exception>
+#include <mutex>
 #include <span>
 #include <stdexcept>
+#include <thread>
+#include <vector>
 
 namespace tinyvmm {
 
@@ -41,8 +47,13 @@ namespace {
 Machine::Machine(const MachineConfig& config)
     : m_memory(config.memorySizeBytes)
     , m_serialPorts(config.serialPorts)
+    , m_cpuCount(config.cpuCount)
 {
+    if (m_cpuCount == 0 || m_cpuCount > MaxVcpuCount)
+        throw std::invalid_argument("MachineConfig.cpuCount is out of range");
+
     m_vcpuConfig.bootMode = config.bootMode;
+    m_vcpuConfig.cpuCount = m_cpuCount;
 
     m_hypervisor = createHostHypervisor();
 
@@ -103,7 +114,7 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& initrdPa
 
     image.loadInto(m_memory);
 
-    writeAcpiTables(m_memory, m_serialPorts);
+    writeAcpiTables(m_memory, m_serialPorts, m_cpuCount);
 
     // Build the e820 memory map: low RAM, the ACPI page, more low RAM, the legacy
     // hole, then RAM up to the top (capped at 4GiB for now). The ECAM window is
@@ -200,12 +211,33 @@ void Machine::loadImage(std::span<const std::uint8_t> image, std::uint64_t guest
 
 void Machine::run()
 {
-    std::unique_ptr<Vcpu> vcpu = m_hypervisor->createVcpu(m_ioBus, m_mmioBus, m_vcpuConfig);
-    m_consoleHost.setQuitHandler([vcpu = vcpu.get()] {
-        vcpu->requestStop();
-    });
+    m_ioBus.freeze();
+    m_mmioBus.freeze();
 
-    // The console event loop runs alongside the vCPU and is always stopped (and
+    std::vector<std::unique_ptr<Vcpu>> vcpus;
+    vcpus.reserve(m_cpuCount);
+    for (std::uint32_t id = 0; id < m_cpuCount; ++id)
+        vcpus.push_back(m_hypervisor->createVcpu(id, m_ioBus, m_mmioBus, m_vcpuConfig));
+
+    std::atomic_bool stopRequested { false };
+    auto requestStopAll = [&] {
+        if (stopRequested.exchange(true, std::memory_order_acq_rel))
+            return;
+        for (const auto& vcpu : vcpus)
+            vcpu->requestStop();
+    };
+
+    m_consoleHost.setQuitHandler(requestStopAll);
+
+    std::exception_ptr firstException;
+    std::mutex exceptionMutex;
+    auto rememberException = [&] {
+        std::lock_guard lock(exceptionMutex);
+        if (!firstException)
+            firstException = std::current_exception();
+    };
+
+    // The console event loop runs alongside the vCPUs and is always stopped (and
     // the terminal restored) before run() returns, even if the guest faults.
     m_consoleHost.start();
     struct ConsoleHostGuard {
@@ -217,7 +249,49 @@ void Machine::run()
         }
     } guard { m_consoleHost };
 
-    vcpu->run();
+    std::vector<std::thread> threads;
+    threads.reserve(vcpus.size());
+    struct VcpuThreadGuard {
+        std::vector<std::unique_ptr<Vcpu>>& vcpus;
+        std::vector<std::thread>& threads;
+        bool joined { false };
+
+        ~VcpuThreadGuard()
+        {
+            if (!joined) {
+                for (const auto& vcpu : vcpus)
+                    vcpu->requestStop();
+            }
+            for (std::thread& thread : threads) {
+                if (thread.joinable())
+                    thread.join();
+            }
+        }
+    } threadGuard { vcpus, threads };
+
+    for (std::size_t index = 0; index < vcpus.size(); ++index) {
+        threads.emplace_back([&, index] {
+            try {
+                vcpus[index]->run();
+                if (index == 0)
+                    requestStopAll();
+            } catch (const GuestExitRequested&) {
+                requestStopAll();
+            } catch (...) {
+                rememberException();
+                requestStopAll();
+            }
+        });
+    }
+
+    for (std::thread& thread : threads) {
+        if (thread.joinable())
+            thread.join();
+    }
+    threadGuard.joined = true;
+
+    if (firstException)
+        std::rethrow_exception(firstException);
 }
 
 } // namespace tinyvmm

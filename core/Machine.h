@@ -27,6 +27,7 @@ class MmioDevice;
 
 struct MachineConfig {
     std::size_t memorySizeBytes { 64ull * 1024 * 1024 };
+    std::uint32_t cpuCount { 1 };
     std::string firmwarePath {}; // Empty means no firmware (run a loaded image).
     std::string kernelPath {}; // PVH ELF kernel/firmware to direct-boot.
     std::string initrdPath {}; // Optional initramfs for a PVH kernel boot.
@@ -68,6 +69,7 @@ private:
     std::optional<MappedFile> m_initrd;
     std::unique_ptr<Hypervisor> m_hypervisor;
     VcpuConfig m_vcpuConfig;
+    std::uint32_t m_cpuCount { 1 };
 };
 
 } // namespace tinyvmm

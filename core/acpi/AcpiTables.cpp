@@ -3,6 +3,7 @@
 #include "core/GuestMemory.h"
 #include "core/PciDevice.h"
 #include "core/SerialPort.h"
+#include "core/Vcpu.h"
 #include "core/acpi/AcpiPlatform.h"
 #include "core/acpi/Aml.h"
 
@@ -309,7 +310,7 @@ namespace {
         return table;
     }
 
-    std::vector<std::uint8_t> buildMadt()
+    std::vector<std::uint8_t> buildMadt(std::uint32_t cpuCount)
     {
         std::vector<std::uint8_t> entries;
         const AcpiMadtIoApic ioApic {
@@ -322,14 +323,16 @@ namespace {
         };
         appendObject(entries, ioApic);
 
-        const AcpiMadtLocalApic localApic {
-            .type = 0,
-            .length = static_cast<std::uint8_t>(sizeof(AcpiMadtLocalApic)),
-            .processorUid = 0,
-            .apicId = 0,
-            .flags = MadtLocalApicEnabled,
-        };
-        appendObject(entries, localApic);
+        for (std::uint32_t cpu = 0; cpu < cpuCount; ++cpu) {
+            const AcpiMadtLocalApic localApic {
+                .type = 0,
+                .length = static_cast<std::uint8_t>(sizeof(AcpiMadtLocalApic)),
+                .processorUid = static_cast<std::uint8_t>(cpu),
+                .apicId = static_cast<std::uint8_t>(cpu),
+                .flags = MadtLocalApicEnabled,
+            };
+            appendObject(entries, localApic);
+        }
 
         const AcpiMadtInterruptSourceOverride pitOverride {
             .type = 2,
@@ -402,8 +405,10 @@ namespace {
 
 } // namespace
 
-void writeAcpiTables(GuestMemory& memory, const std::array<bool, X86SerialPortCount>& serialPorts)
+void writeAcpiTables(GuestMemory& memory, const std::array<bool, X86SerialPortCount>& serialPorts, std::uint32_t cpuCount)
 {
+    if (cpuCount == 0 || cpuCount > MaxVcpuCount)
+        throw std::runtime_error("ACPI CPU count is out of range");
     if (memory.size() < AcpiRegionAddress + AcpiRegionSize)
         throw std::runtime_error("guest memory is too small for ACPI tables");
 
@@ -418,7 +423,7 @@ void writeAcpiTables(GuestMemory& memory, const std::array<bool, X86SerialPortCo
     const std::uint64_t fadtAddress = cursor;
     cursor += fadt.size();
 
-    const std::vector<std::uint8_t> madt = buildMadt();
+    const std::vector<std::uint8_t> madt = buildMadt(cpuCount);
     const std::uint64_t madtAddress = cursor;
     cursor += madt.size();
 

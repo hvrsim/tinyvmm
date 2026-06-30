@@ -113,6 +113,36 @@ void VirtioPciDevice::configWrite(std::uint16_t offset, std::uint8_t size, std::
     }
 }
 
+PciBar VirtioPciDevice::bar(std::uint8_t index) const
+{
+    std::lock_guard lock(m_transportMutex);
+    return m_configSpace.bar(index);
+}
+
+void VirtioPciDevice::setBarBase(std::uint8_t index, std::uint64_t base)
+{
+    std::lock_guard lock(m_transportMutex);
+    m_configSpace.setBarBase(index, base);
+}
+
+bool VirtioPciDevice::ioSpaceEnabled() const
+{
+    std::lock_guard lock(m_transportMutex);
+    return m_configSpace.ioSpaceEnabled();
+}
+
+bool VirtioPciDevice::memorySpaceEnabled() const
+{
+    std::lock_guard lock(m_transportMutex);
+    return m_configSpace.memorySpaceEnabled();
+}
+
+bool VirtioPciDevice::busMasterEnabled() const
+{
+    std::lock_guard lock(m_transportMutex);
+    return m_configSpace.busMasterEnabled();
+}
+
 std::uint64_t VirtioPciDevice::mmioRead(std::uint64_t offset, std::uint8_t size)
 {
     std::lock_guard lock(m_transportMutex);

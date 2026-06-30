@@ -299,6 +299,8 @@ void Cmos::writeData(std::uint8_t value)
 
 std::uint32_t Cmos::ioRead(std::uint16_t port, std::uint8_t)
 {
+    std::lock_guard lock(m_mutex);
+
     if (port == DataPort)
         return readData();
     return 0xff; // The index port is write-only.
@@ -306,6 +308,8 @@ std::uint32_t Cmos::ioRead(std::uint16_t port, std::uint8_t)
 
 void Cmos::ioWrite(std::uint16_t port, std::uint8_t, std::uint32_t value)
 {
+    std::lock_guard lock(m_mutex);
+
     if (port == IndexPort) {
         // The high bit toggles NMI masking; only the register index matters here.
         m_index = static_cast<std::uint8_t>(value & 0x7f);

@@ -6,6 +6,8 @@
 #include "core/PciDevice.h"
 
 #include <cstdint>
+#include <optional>
+#include <shared_mutex>
 #include <vector>
 
 namespace tinyvmm {
@@ -79,7 +81,7 @@ private:
     [[nodiscard]] static std::size_t functionIndex(std::uint8_t bus, std::uint8_t device, std::uint8_t function);
     [[nodiscard]] PciDevice* deviceForAddress(std::uint32_t address) const;
     [[nodiscard]] PciDevice* deviceForBdf(std::uint8_t bus, std::uint8_t device, std::uint8_t function) const;
-    [[nodiscard]] const BarMapping* barMappingForAddress(std::uint64_t address) const;
+    [[nodiscard]] std::optional<BarMapping> barMappingForAddress(std::uint64_t address) const;
     void assignBars(PciDevice& pciDevice);
     void rebuildBarMappings();
     [[nodiscard]] std::uint64_t allocateBar(std::uint64_t size);
@@ -92,6 +94,7 @@ private:
     std::vector<PciDevice*> m_functions;
     std::vector<BarMapping> m_barPageMap;
     std::vector<Slot> m_slots;
+    mutable std::shared_mutex m_mutex;
 };
 
 class PciEcamWindow final : public MmioDevice {

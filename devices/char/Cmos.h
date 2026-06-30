@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <mutex>
 
 namespace tinyvmm {
 
@@ -81,6 +82,7 @@ private:
     void writeData(std::uint8_t value);
 
     std::array<std::uint8_t, 128> m_registers {};
+    mutable std::mutex m_mutex;
     std::uint8_t m_index { 0 };
     std::int64_t m_timeOffsetSeconds { 0 }; // guest time = host time + offset.
     DateTime m_staged {}; // edited while the clock is halted via the SET bit.

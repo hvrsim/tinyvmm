@@ -10,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <stdexcept>
@@ -70,6 +71,11 @@ std::unique_ptr<Hypervisor> KvmHypervisor::create()
         ::close(vmFd);
         ::close(kvmFd);
         throw std::runtime_error("KVM does not support KVM_CAP_PIT2");
+    }
+    if (::ioctl(kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_MP_STATE) <= 0) {
+        ::close(vmFd);
+        ::close(kvmFd);
+        throw std::runtime_error("KVM does not support KVM_CAP_MP_STATE");
     }
 
     return std::unique_ptr<Hypervisor>(new KvmHypervisor(kvmFd, vmFd, static_cast<std::size_t>(mmapSize)));
@@ -134,8 +140,11 @@ void KvmHypervisor::signalMsi(std::uint64_t address, std::uint32_t data)
         .pad = {},
     };
 
-    if (::ioctl(m_vmFd, KVM_SIGNAL_MSI, &msi) < 0)
-        throwErrno("KVM_SIGNAL_MSI");
+    {
+        std::lock_guard lock(m_vmIoctlMutex);
+        if (::ioctl(m_vmFd, KVM_SIGNAL_MSI, &msi) < 0)
+            throwErrno("KVM_SIGNAL_MSI");
+    }
 
     notifyInterrupt();
 }
@@ -147,8 +156,11 @@ void KvmHypervisor::setIrqLine(std::uint8_t irq, bool asserted)
         .level = asserted ? 1u : 0u,
     };
 
-    if (::ioctl(m_vmFd, KVM_IRQ_LINE, &level) < 0)
-        throwErrno("KVM_IRQ_LINE");
+    {
+        std::lock_guard lock(m_vmIoctlMutex);
+        if (::ioctl(m_vmFd, KVM_IRQ_LINE, &level) < 0)
+            throwErrno("KVM_IRQ_LINE");
+    }
 
     if (asserted)
         notifyInterrupt();
@@ -157,23 +169,67 @@ void KvmHypervisor::setIrqLine(std::uint8_t irq, bool asserted)
 void KvmHypervisor::waitForInterrupt()
 {
     std::unique_lock<std::mutex> lock(m_interruptMutex);
-    m_interruptCondition.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_interruptPending; });
-    m_interruptPending = false;
+    m_interruptCondition.wait_for(lock, std::chrono::milliseconds(100));
 }
 
 void KvmHypervisor::notifyInterrupt()
 {
-    {
-        std::lock_guard<std::mutex> lock(m_interruptMutex);
-        m_interruptPending = true;
-    }
-    m_interruptCondition.notify_one();
+    m_interruptCondition.notify_all();
 }
+
+namespace {
+
+    [[nodiscard]] std::uint32_t topologyShift(std::uint32_t cpuCount)
+    {
+        std::uint32_t shift = 0;
+        std::uint32_t capacity = 1;
+        while (capacity < cpuCount) {
+            ++shift;
+            capacity <<= 1;
+        }
+        return shift;
+    }
+
+    void configureLeaf1(kvm_cpuid_entry2& entry, std::uint32_t vcpuId, std::uint32_t vcpuCount)
+    {
+        const std::uint32_t logicalProcessors = std::min<std::uint32_t>(vcpuCount, MaxVcpuCount);
+        entry.ebx = (entry.ebx & 0x0000ffffu)
+            | ((logicalProcessors & 0xffu) << 16)
+            | ((vcpuId & 0xffu) << 24);
+        if (vcpuCount > 1)
+            entry.edx |= 1u << 28; // HTT: CPUID leaf 1 EBX[23:16] is valid.
+    }
+
+    void configureTopologyLeaf(kvm_cpuid_entry2& entry, std::uint32_t vcpuId, std::uint32_t vcpuCount)
+    {
+        switch (entry.index) {
+        case 0:
+            entry.eax = 0;
+            entry.ebx = 1;
+            entry.ecx = entry.index | (1u << 8); // SMT level, one thread per core.
+            entry.edx = vcpuId;
+            break;
+        case 1:
+            entry.eax = topologyShift(vcpuCount);
+            entry.ebx = vcpuCount;
+            entry.ecx = entry.index | (2u << 8); // Core level.
+            entry.edx = vcpuId;
+            break;
+        default:
+            entry.eax = 0;
+            entry.ebx = 0;
+            entry.ecx = entry.index;
+            entry.edx = vcpuId;
+            break;
+        }
+    }
+
+} // namespace
 
 // Copies the host-supported CPUID leaves into the vCPU. Without this the guest
 // sees no advertised features (notably long-mode support), so attempting to
 // enter long mode by setting EFER.LME faults with #GP.
-void KvmHypervisor::configureCpuid(int vcpuFd)
+void KvmHypervisor::configureCpuid(int vcpuFd, std::uint32_t vcpuId, std::uint32_t vcpuCount)
 {
     constexpr std::size_t maxEntries = 256;
     std::vector<std::uint8_t> storage(sizeof(kvm_cpuid2) + maxEntries * sizeof(kvm_cpuid_entry2));
@@ -183,19 +239,27 @@ void KvmHypervisor::configureCpuid(int vcpuFd)
     if (::ioctl(m_kvmFd, KVM_GET_SUPPORTED_CPUID, cpuid) < 0)
         throwErrno("KVM_GET_SUPPORTED_CPUID");
 
+    for (std::uint32_t i = 0; i < cpuid->nent; ++i) {
+        kvm_cpuid_entry2& entry = cpuid->entries[i];
+        if (entry.function == 0x1)
+            configureLeaf1(entry, vcpuId, vcpuCount);
+        else if (entry.function == 0xb || entry.function == 0x1f)
+            configureTopologyLeaf(entry, vcpuId, vcpuCount);
+    }
+
     if (::ioctl(vcpuFd, KVM_SET_CPUID2, cpuid) < 0)
         throwErrno("KVM_SET_CPUID2");
 }
 
-std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config)
+std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(std::uint32_t id, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config)
 {
-    int vcpuFd = ::ioctl(m_vmFd, KVM_CREATE_VCPU, 0);
+    int vcpuFd = ::ioctl(m_vmFd, KVM_CREATE_VCPU, static_cast<unsigned long>(id));
     if (vcpuFd < 0)
         throwErrno("KVM_CREATE_VCPU");
 
-    configureCpuid(vcpuFd);
+    configureCpuid(vcpuFd, id, config.cpuCount);
 
-    return KvmVcpu::create(vcpuFd, m_vcpuMmapSize, ioBus, mmioBus, config, this);
+    return KvmVcpu::create(id, vcpuFd, m_vcpuMmapSize, ioBus, mmioBus, config, this);
 }
 
 } // namespace tinyvmm

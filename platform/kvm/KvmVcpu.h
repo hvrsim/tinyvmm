@@ -21,7 +21,7 @@ class MmioBus;
 // trapped port I/O to the IoBus until the guest issues a HLT.
 class KvmVcpu final : public Vcpu {
 public:
-    [[nodiscard]] static std::unique_ptr<Vcpu> create(int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config, KvmHypervisor* hypervisor = nullptr);
+    [[nodiscard]] static std::unique_ptr<Vcpu> create(std::uint32_t id, int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config, KvmHypervisor* hypervisor = nullptr);
     ~KvmVcpu() override;
 
     KvmVcpu(const KvmVcpu&) = delete;
@@ -31,16 +31,18 @@ public:
     void requestStop() override;
 
 private:
-    KvmVcpu(int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus, KvmHypervisor* hypervisor);
+    KvmVcpu(std::uint32_t id, int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus, KvmHypervisor* hypervisor);
 
     void resetToRealMode();
     void setupPvh(std::uint64_t entryPoint, std::uint64_t bootInfoAddress);
+    void setMultiprocessorState(std::uint32_t state);
     [[nodiscard]] std::uint64_t instructionPointer() const;
     [[nodiscard]] bool interruptsEnabled() const;
     void markRunThread();
     void clearRunThread();
 
     int m_vcpuFd { -1 };
+    std::uint32_t m_id { 0 };
     std::size_t m_mmapSize { 0 };
     ::kvm_run* m_run { nullptr };
     IoBus& m_ioBus;
