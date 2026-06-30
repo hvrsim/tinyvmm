@@ -4,6 +4,7 @@
 #include "core/LegacyInterruptController.h"
 #include "core/MsiController.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -48,6 +49,7 @@ private:
     std::mutex m_vmIoctlMutex;
     std::mutex m_interruptMutex;
     std::condition_variable m_interruptCondition;
+    std::atomic<int> m_interruptWaiters { 0 };
 };
 
 } // namespace tinyvmm

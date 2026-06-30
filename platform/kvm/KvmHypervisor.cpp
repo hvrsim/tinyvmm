@@ -169,12 +169,17 @@ void KvmHypervisor::setIrqLine(std::uint8_t irq, bool asserted)
 void KvmHypervisor::waitForInterrupt()
 {
     std::unique_lock<std::mutex> lock(m_interruptMutex);
+    m_interruptWaiters.fetch_add(1, std::memory_order_acq_rel);
     m_interruptCondition.wait_for(lock, std::chrono::milliseconds(100));
+    m_interruptWaiters.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 void KvmHypervisor::notifyInterrupt()
 {
-    m_interruptCondition.notify_all();
+    // Only a halted vCPU blocks here, so skip the broadcast (taken on every
+    // injected interrupt) when nothing is waiting -- the common case under load.
+    if (m_interruptWaiters.load(std::memory_order_acquire) != 0)
+        m_interruptCondition.notify_all();
 }
 
 namespace {
