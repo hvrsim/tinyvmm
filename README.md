@@ -34,9 +34,9 @@ The three source folders form a strict, one-directional stack: `platform/`
 depends on nothing internal, `core/` depends only on `platform/`, and `devices/`
 depends on both.
 
-- `core/` — the hypervisor engine and device model (`Machine`,
-  `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`, `GuestMemory`, the `GuestIoRouter`
-  that services trapped vCPU I/O, `PciDevice`/`PciConfigSpace`, the
+- `core/` — the hypervisor engine and device model (`Machine`, the `DeviceBus`
+  that routes trapped vCPU port-I/O and MMIO to `IoDevice`/`MmioDevice`,
+  `GuestMemory`, `PciDevice`/`PciConfigSpace`, the
   `Console`/`ConsoleStream`/`ConsoleHost` console abstraction, the `block/`
   storage layer (`BlockDevice`, `FileBlockDevice`, `BlockPool`), `acpi/` table
   generation, the PVH boot protocol and ELF loader).
@@ -45,9 +45,10 @@ depends on both.
   `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioScsi`/`VirtioNet`,
   `debug/DebugExit`.
 - `platform/` — the Linux/KVM backend, the backend factory, and the
-  host-abstraction interfaces `core/` builds on (`Hypervisor`, `Vcpu`,
-  `MsiController`, `LegacyInterruptController`, `MemoryRegion`, `NetworkBackend`,
-  and the `GuestIoDispatcher` a vCPU uses to reach the device model).
+  host-abstraction interfaces `core/` builds on (`Hypervisor`, `Vcpu`, the
+  `MsiController`/`LegacyInterruptController` interrupt injectors, `MemoryRegion`,
+  `NetworkBackend`, and the `GuestIoDispatcher` a vCPU uses to reach the device
+  model).
 - `scripts/` — helpers to generate bootable test artifacts.
 
 ## Building

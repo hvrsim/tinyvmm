@@ -1,8 +1,7 @@
 #pragma once
 
 #include "platform/Hypervisor.h"
-#include "platform/LegacyInterruptController.h"
-#include "platform/MsiController.h"
+#include "platform/InterruptController.h"
 
 #include <atomic>
 #include <condition_variable>

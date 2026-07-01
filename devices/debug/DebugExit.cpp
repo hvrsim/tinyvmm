@@ -1,6 +1,6 @@
 #include "devices/debug/DebugExit.h"
 
-#include "core/GuestExit.h"
+#include "core/Device.h"
 
 namespace tinyvmm {
 

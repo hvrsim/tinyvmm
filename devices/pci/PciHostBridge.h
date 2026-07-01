@@ -1,7 +1,6 @@
 #pragma once
 
-#include "core/IoDevice.h"
-#include "core/MmioDevice.h"
+#include "core/Device.h"
 #include "core/PciConfigSpace.h"
 #include "core/PciDevice.h"
 

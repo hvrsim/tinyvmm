@@ -1,6 +1,5 @@
 #include "core/PvhImage.h"
 
-#include "core/BootProtocol.h"
 #include "core/GuestMemory.h"
 
 #include <algorithm>

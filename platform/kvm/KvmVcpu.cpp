@@ -1,6 +1,5 @@
 #include "platform/kvm/KvmVcpu.h"
 
-#include "platform/GuestIoDispatcher.h"
 #include "platform/kvm/KvmHypervisor.h"
 
 #include <linux/kvm.h>

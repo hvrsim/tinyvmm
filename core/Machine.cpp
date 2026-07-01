@@ -1,8 +1,6 @@
 #include "core/Machine.h"
 
-#include "core/BootProtocol.h"
-#include "core/GuestExit.h"
-#include "core/IoDevice.h"
+#include "core/Device.h"
 #include "core/PciDevice.h"
 #include "core/PvhImage.h"
 #include "core/acpi/AcpiTables.h"
@@ -188,12 +186,12 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& initrdPa
 
 void Machine::addIoDevice(std::uint16_t firstPort, std::uint16_t lastPort, IoDevice& device)
 {
-    m_ioBus.registerDevice(firstPort, lastPort, device);
+    m_deviceBus.registerIoDevice(firstPort, lastPort, device);
 }
 
 void Machine::addMmioDevice(std::uint64_t base, std::uint64_t size, MmioDevice& device)
 {
-    m_mmioBus.registerDevice(base, size, device);
+    m_deviceBus.registerMmioDevice(base, size, device);
 }
 
 void Machine::attachConsole(Console& console)
@@ -211,13 +209,12 @@ void Machine::loadImage(std::span<const std::uint8_t> image, std::uint64_t guest
 
 void Machine::run()
 {
-    m_ioBus.freeze();
-    m_mmioBus.freeze();
+    m_deviceBus.freeze();
 
     std::vector<std::unique_ptr<Vcpu>> vcpus;
     vcpus.reserve(m_cpuCount);
     for (std::uint32_t id = 0; id < m_cpuCount; ++id)
-        vcpus.push_back(m_hypervisor->createVcpu(id, m_ioRouter, m_vcpuConfig));
+        vcpus.push_back(m_hypervisor->createVcpu(id, m_deviceBus, m_vcpuConfig));
 
     std::atomic_bool stopRequested { false };
     auto requestStopAll = [&] {

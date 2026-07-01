@@ -25,23 +25,24 @@ code in the folder that matches its responsibility — do not blur the boundarie
 
 | Folder      | Responsibility                                              | Examples |
 |-------------|-------------------------------------------------------------|----------|
-| `core/`     | The hypervisor engine and device-/CPU-facing model; builds on `platform/` and owns the device buses and guest-memory model | `core/main.cpp`, `core/Machine.cpp`, `core/IoBus.cpp`, `core/IoDevice.h`, `core/GuestIoRouter.h` |
+| `core/`     | The hypervisor engine and device-/CPU-facing model; builds on `platform/` and owns the device bus and guest-memory model | `core/main.cpp`, `core/Machine.cpp`, `core/DeviceBus.cpp`, `core/Device.h` |
 | `devices/`  | Device emulation (concrete `IoDevice` implementations)      | `devices/char/Uart16550.cpp`, `devices/virtio/VirtioScsi.cpp` |
-| `platform/` | Host backends, the backend factory, and the host-abstraction interfaces `core/` builds on | `platform/Hypervisor.h`, `platform/Vcpu.h`, `platform/GuestIoDispatcher.h`, `platform/kvm/KvmHypervisor.cpp` |
+| `platform/` | Host backends, the backend factory, and the host-abstraction interfaces `core/` builds on | `platform/Hypervisor.h`, `platform/Vcpu.h`, `platform/InterruptController.h`, `platform/kvm/KvmHypervisor.cpp` |
 
 Architectural rules:
 
 - **Dependencies point down, toward `platform/`.** The layering is strict and
   one-directional: `platform/` depends on nothing internal, `core/` depends only
   on `platform/`, and `devices/` depends on `core/` and `platform/`. The
-  host-abstraction interfaces a backend implements or hands upward (`Hypervisor`,
-  `Vcpu`, `MsiController`, `LegacyInterruptController`, `MemoryRegion`,
-  `NetworkBackend`, and the `GuestIoDispatcher` a vCPU calls on a trapped access)
-  live in `platform/`. The engine and device model (`IoDevice`, `MmioDevice`,
-  `PciDevice`, `IoBus`, `MmioBus`, `GuestMemory`, and the `GuestIoRouter` that
-  implements `GuestIoDispatcher`) lives in `core/`. The sole exception is the
-  composition root `core/main.cpp`, which wires concrete devices and the backend
-  together and may include from any layer.
+  host-abstraction interfaces a backend implements or hands upward (`Hypervisor`
+  and `MemoryRegion` in `platform/Hypervisor.h`; `MsiController` /
+  `LegacyInterruptController` in `platform/InterruptController.h`; `NetworkBackend`;
+  and `Vcpu` plus the `GuestIoDispatcher` a vCPU calls on a trapped access, both
+  in `platform/Vcpu.h`) live in `platform/`. The engine and device model
+  (`IoDevice`, `MmioDevice`, `GuestExitRequested` in `core/Device.h`; `PciDevice`;
+  `GuestMemory`; and the `DeviceBus` that implements `GuestIoDispatcher`) lives in
+  `core/`. The sole exception is the composition root `core/main.cpp`, which wires
+  concrete devices and the backend together and may include from any layer.
 - **Backends are interchangeable.** Anything OS-specific (syscalls, `ioctl`s,
   register/reset state) belongs in `platform/`. The selection of a backend
   happens once, in `platform/Backend.cpp::createHostHypervisor()`, guarded by
@@ -125,7 +126,8 @@ fits already in the codebase:
 ## How to extend
 
 **Add an emulated device** (e.g. a serial port):
-1. Create `devices/<category>/<Name>.{h,cpp}` implementing `tinyvmm::IoDevice`.
+1. Create `devices/<category>/<Name>.{h,cpp}` implementing `tinyvmm::IoDevice`
+   (or `MmioDevice`) from `core/Device.h`.
 2. Add the `.cpp` to `devices/CMakeLists.txt`.
 3. Register it in `core/main.cpp` with `machine.addIoDevice(first, last, device)`.
 

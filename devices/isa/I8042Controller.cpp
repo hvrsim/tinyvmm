@@ -1,6 +1,6 @@
 #include "devices/isa/I8042Controller.h"
 
-#include "core/GuestExit.h"
+#include "core/Device.h"
 
 namespace tinyvmm {
 

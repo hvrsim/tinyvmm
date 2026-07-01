@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/Console.h"
-#include "core/IoDevice.h"
+#include "core/Device.h"
 #include "core/SerialPort.h"
 
 #include <cstdint>

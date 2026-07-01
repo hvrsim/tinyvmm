@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/IoDevice.h"
+#include "core/Device.h"
 
 #include <chrono>
 #include <cstdint>

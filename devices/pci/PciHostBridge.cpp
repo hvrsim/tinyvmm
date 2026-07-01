@@ -1,6 +1,6 @@
 #include "devices/pci/PciHostBridge.h"
 
-#include "core/MmioDevice.h"
+#include "core/Device.h"
 #include "core/PciDevice.h"
 
 #include <algorithm>

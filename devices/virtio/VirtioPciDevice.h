@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/MmioDevice.h"
+#include "core/Device.h"
 #include "core/PciConfigSpace.h"
 #include "core/PciDevice.h"
 #include "devices/virtio/VirtQueue.h"

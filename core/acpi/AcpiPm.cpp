@@ -1,6 +1,6 @@
 #include "core/acpi/AcpiPm.h"
 
-#include "core/GuestExit.h"
+#include "core/Device.h"
 #include "core/acpi/AcpiPlatform.h"
 
 namespace tinyvmm {

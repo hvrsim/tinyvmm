@@ -1,6 +1,6 @@
 #include "devices/char/Uart16550.h"
 
-#include "platform/LegacyInterruptController.h"
+#include "platform/InterruptController.h"
 
 #include <span>
 
