@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/block/BlockDevice.h"
+#include "platform/BlockDevice.h"
 
 #include <cstdint>
 #include <functional>

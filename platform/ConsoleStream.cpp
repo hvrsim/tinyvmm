@@ -1,4 +1,4 @@
-#include "core/ConsoleStream.h"
+#include "platform/ConsoleStream.h"
 
 #include <algorithm>
 #include <cerrno>

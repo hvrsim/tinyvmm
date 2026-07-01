@@ -1,7 +1,7 @@
-#include "core/ConsoleHost.h"
+#include "platform/ConsoleHost.h"
 
-#include "core/Console.h"
-#include "core/Logging.h"
+#include "platform/Console.h"
+#include "platform/Logging.h"
 
 #include <algorithm>
 #include <array>

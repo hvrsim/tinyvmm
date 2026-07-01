@@ -1,8 +1,8 @@
 #pragma once
 
-#include "core/Console.h"
 #include "core/Device.h"
 #include "core/SerialPort.h"
+#include "platform/Console.h"
 
 #include <cstdint>
 #include <deque>

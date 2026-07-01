@@ -25,10 +25,15 @@ public:
     NetworkBackend& operator=(const NetworkBackend&) = delete;
 
     [[nodiscard]] virtual std::string_view name() const = 0;
-    [[nodiscard]] virtual int descriptor() const = 0;
     [[nodiscard]] virtual std::uint16_t virtioNetHeaderSize() const = 0;
     [[nodiscard]] virtual std::size_t read(std::span<std::uint8_t> packet) = 0;
     [[nodiscard]] virtual bool write(std::span<const std::uint8_t> packet) = 0;
+
+    // Block until a received frame is available to read()/readv(), or until
+    // timeoutMilliseconds elapses. This hides the host wakeup primitive from the
+    // device model (a pollable fd on Linux, a wait handle on Windows), so a
+    // virtio-net RX loop never touches OS-specific descriptors.
+    virtual void waitReadable(int timeoutMilliseconds) = 0;
 
     // Scatter a received frame across segments (preadv-style), or gather a frame
     // from segments and transmit it (pwritev-style), with no intermediate copy.
@@ -44,12 +49,11 @@ protected:
     NetworkBackend() = default;
 };
 
-// A single-queue TAP backend (back-compat convenience).
-[[nodiscard]] std::unique_ptr<NetworkBackend> createTapNetworkBackend(std::string_view interfaceName);
-
-// queueCount TAP queues bound to one interface (IFF_MULTI_QUEUE when > 1), one
-// NetworkBackend per queue, for a queue-per-core virtio-net.
-[[nodiscard]] std::vector<std::unique_ptr<NetworkBackend>> createTapNetworkBackends(
+// Creates one NetworkBackend per queue (queueCount backends bound to a single
+// host interface) for a queue-per-core virtio-net. This is the host-network seam:
+// the Linux backend is a multiqueue TAP today, and a Windows backend (e.g.
+// wintun) would plug in here behind the same signature.
+[[nodiscard]] std::vector<std::unique_ptr<NetworkBackend>> createNetworkBackends(
     std::string_view interfaceName, std::uint16_t queueCount);
 
 } // namespace tinyvmm

@@ -1,7 +1,7 @@
 #include "core/DeviceBus.h"
 
 #include "core/Device.h"
-#include "core/Logging.h"
+#include "platform/Logging.h"
 
 #include <stdexcept>
 

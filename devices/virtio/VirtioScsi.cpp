@@ -1,6 +1,6 @@
 #include "devices/virtio/VirtioScsi.h"
 
-#include "core/Logging.h"
+#include "platform/Logging.h"
 
 #include <algorithm>
 #include <cstring>

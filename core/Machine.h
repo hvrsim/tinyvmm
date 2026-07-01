@@ -1,9 +1,9 @@
 #pragma once
 
-#include "core/ConsoleHost.h"
 #include "core/DeviceBus.h"
-#include "core/GuestMemory.h"
 #include "core/SerialPort.h"
+#include "platform/ConsoleHost.h"
+#include "platform/GuestMemory.h"
 #include "platform/Hypervisor.h"
 #include "platform/Vcpu.h"
 

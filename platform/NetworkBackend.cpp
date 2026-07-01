@@ -1,11 +1,11 @@
 #include "platform/NetworkBackend.h"
 
+#include "platform/Logging.h"
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstring>
-#include <format>
-#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <linux/if.h>
 #include <linux/if_tun.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -87,8 +88,20 @@ namespace {
         }
 
         [[nodiscard]] std::string_view name() const override { return m_name; }
-        [[nodiscard]] int descriptor() const override { return m_fd; }
         [[nodiscard]] std::uint16_t virtioNetHeaderSize() const override { return VnetHeaderSize; }
+
+        void waitReadable(int timeoutMilliseconds) override
+        {
+            pollfd descriptor {
+                .fd = m_fd,
+                .events = POLLIN,
+                .revents = 0,
+            };
+            int result = 0;
+            do {
+                result = ::poll(&descriptor, 1, timeoutMilliseconds);
+            } while (result < 0 && errno == EINTR);
+        }
 
         void setQueueActive(bool active) override
         {
@@ -194,7 +207,7 @@ namespace {
 
 } // namespace
 
-std::vector<std::unique_ptr<NetworkBackend>> createTapNetworkBackends(std::string_view interfaceName, std::uint16_t queueCount)
+std::vector<std::unique_ptr<NetworkBackend>> createNetworkBackends(std::string_view interfaceName, std::uint16_t queueCount)
 {
     const std::uint16_t count = queueCount == 0 ? 1 : queueCount;
     std::vector<std::unique_ptr<NetworkBackend>> backends;
@@ -215,11 +228,10 @@ std::vector<std::unique_ptr<NetworkBackend>> createTapNetworkBackends(std::strin
         } catch (const std::system_error& error) {
             if (error.code().value() != EINVAL)
                 throw;
-            // Platform stays free of the core logger, so warn directly on stderr
-            // using the same tag the logger would emit.
-            std::cerr << std::format("[tinyvmm:warn] virtio-net: TAP {} is not multiqueue-capable; "
-                                     "using a single queue (recreate it with 'multi_queue' for "
-                                     "per-core queues)\n",
+            // Fall back to a single queue when the TAP was created without
+            // IFF_MULTI_QUEUE, instead of failing the whole VM.
+            logWarning("virtio-net: TAP {} is not multiqueue-capable; using a single queue "
+                       "(recreate it with 'multi_queue' for per-core queues)",
                 interfaceName);
             multiQueue = false;
         }
@@ -242,11 +254,6 @@ std::vector<std::unique_ptr<NetworkBackend>> createTapNetworkBackends(std::strin
         }
     }
     return backends;
-}
-
-std::unique_ptr<NetworkBackend> createTapNetworkBackend(std::string_view interfaceName)
-{
-    return std::move(createTapNetworkBackends(interfaceName, 1).front());
 }
 
 } // namespace tinyvmm

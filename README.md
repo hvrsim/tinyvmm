@@ -34,21 +34,22 @@ The three source folders form a strict, one-directional stack: `platform/`
 depends on nothing internal, `core/` depends only on `platform/`, and `devices/`
 depends on both.
 
-- `core/` — the hypervisor engine and device model (`Machine`, the `DeviceBus`
-  that routes trapped vCPU port-I/O and MMIO to `IoDevice`/`MmioDevice`,
-  `GuestMemory`, `PciDevice`/`PciConfigSpace`, the
-  `Console`/`ConsoleStream`/`ConsoleHost` console abstraction, the `block/`
-  storage layer (`BlockDevice`, `FileBlockDevice`, `BlockPool`), `acpi/` table
-  generation, the PVH boot protocol and ELF loader).
-- `devices/` — device emulation: `char/Uart16550`/`Cmos`,
+- `core/` — the host- and architecture-agnostic hypervisor engine and device
+  model (`Machine`, the `DeviceBus` that routes trapped vCPU port-I/O and MMIO to
+  `IoDevice`/`MmioDevice`, `PciDevice`/`PciConfigSpace`, the portable `block/`
+  request pool (`BlockPool`), `acpi/` table generation, the PVH boot protocol and
+  ELF loader).
+- `devices/` — OS-agnostic device emulation: `char/Uart16550`/`Cmos`,
   `isa/I8042Controller`, `pci/PciHostBridge`,
   `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioScsi`/`VirtioNet`,
   `debug/DebugExit`.
-- `platform/` — the Linux/KVM backend, the backend factory, and the
-  host-abstraction interfaces `core/` builds on (`Hypervisor`, `Vcpu`, the
-  `MsiController`/`LegacyInterruptController` interrupt injectors, `MemoryRegion`,
-  `NetworkBackend`, and the `GuestIoDispatcher` a vCPU uses to reach the device
-  model).
+- `platform/` — the Linux/KVM backend plus every OS-/arch-specific service the
+  engine builds on: the hypervisor (`Hypervisor`, `Vcpu`, `GuestIoDispatcher`,
+  `MsiController`/`LegacyInterruptController`, `MemoryRegion`), guest memory
+  (`GuestMemory`), console I/O (`Console`/`ConsoleStream`/`ConsoleHost`), logging,
+  the block backend (`BlockDevice` + `createBlockDevice`, the io_uring / IO Ring
+  seam) and the network backend (`NetworkBackend` + `createNetworkBackends`).
+- `scripts/` — helpers to generate bootable test artifacts.
 - `scripts/` — helpers to generate bootable test artifacts.
 
 ## Building

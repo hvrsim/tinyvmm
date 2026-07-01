@@ -5,13 +5,7 @@ target_sources(tinyvmm PRIVATE
     acpi/AcpiPm.cpp
     acpi/AcpiTables.cpp
     block/BlockPool.cpp
-    block/FileBlockDevice.cpp
-    Console.cpp
-    ConsoleStream.cpp
-    ConsoleHost.cpp
-    GuestMemory.cpp
     IniFile.cpp
-    Logging.cpp
     PvhImage.cpp
     PciConfigSpace.cpp
     DeviceBus.cpp)

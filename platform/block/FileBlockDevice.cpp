@@ -1,7 +1,9 @@
-#include "core/block/FileBlockDevice.h"
+#include "platform/block/FileBlockDevice.h"
 
-#include "core/Logging.h"
+#include "platform/BlockBackend.h"
+#include "platform/Logging.h"
 
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -140,6 +142,14 @@ bool FileBlockDevice::flush()
     if (m_readOnly)
         return true;
     return ::fdatasync(m_fd) == 0;
+}
+
+// Backend factory (declared in platform/BlockBackend.h). Positioned file I/O is
+// the only backend today; a Linux io_uring or Windows IO Ring backend would be
+// selected here by host capability without touching callers.
+std::unique_ptr<BlockDevice> createBlockDevice(std::string_view path, bool readOnly, std::uint32_t logicalBlockSize)
+{
+    return std::make_unique<FileBlockDevice>(path, readOnly, logicalBlockSize);
 }
 
 } // namespace tinyvmm

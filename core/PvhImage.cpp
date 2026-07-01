@@ -1,6 +1,6 @@
 #include "core/PvhImage.h"
 
-#include "core/GuestMemory.h"
+#include "platform/GuestMemory.h"
 
 #include <algorithm>
 #include <cstring>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/ConsoleStream.h"
+#include "platform/ConsoleStream.h"
 
 #include <cstdint>
 #include <memory>

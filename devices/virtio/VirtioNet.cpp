@@ -1,19 +1,16 @@
 #include "devices/virtio/VirtioNet.h"
 
-#include "core/Logging.h"
 #include "devices/virtio/VirtioFeatures.h"
+#include "platform/Logging.h"
 
 #include <algorithm>
 #include <array>
-#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
-
-#include <poll.h>
 
 namespace tinyvmm {
 
@@ -87,24 +84,6 @@ namespace {
             .deviceFeatures = DeviceFeatures | (queuePairs > 1 ? FeatureMq : 0),
             .deviceConfigSize = NetConfigSize,
         };
-    }
-
-    void waitForReadableDescriptor(int descriptor)
-    {
-        if (descriptor < 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            return;
-        }
-
-        pollfd pollDescriptor {
-            .fd = descriptor,
-            .events = POLLIN,
-            .revents = 0,
-        };
-        int result = 0;
-        do {
-            result = ::poll(&pollDescriptor, 1, 100);
-        } while (result < 0 && errno == EINTR);
     }
 
 } // namespace
@@ -243,7 +222,7 @@ void VirtioNet::receiveLoop(std::uint16_t pair)
     std::vector<std::uint8_t> scratch;
 
     while (!m_stopReceiveThreads.load(std::memory_order_acquire)) {
-        waitForReadableDescriptor(queuePair.backend->descriptor());
+        queuePair.backend->waitReadable(100);
         if (m_stopReceiveThreads.load(std::memory_order_acquire))
             break;
 

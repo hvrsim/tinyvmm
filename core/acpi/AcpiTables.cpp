@@ -1,10 +1,10 @@
 #include "core/acpi/AcpiTables.h"
 
-#include "core/GuestMemory.h"
 #include "core/PciDevice.h"
 #include "core/SerialPort.h"
 #include "core/acpi/AcpiPlatform.h"
 #include "core/acpi/Aml.h"
+#include "platform/GuestMemory.h"
 #include "platform/Vcpu.h"
 
 #include <array>

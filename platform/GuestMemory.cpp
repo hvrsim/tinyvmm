@@ -1,4 +1,4 @@
-#include "core/GuestMemory.h"
+#include "platform/GuestMemory.h"
 
 #include <stdexcept>
 #include <utility>

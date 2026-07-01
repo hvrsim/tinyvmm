@@ -1,8 +1,8 @@
 #pragma once
 
-#include "core/block/BlockDevice.h"
 #include "core/block/BlockPool.h"
 #include "devices/virtio/VirtioPciDevice.h"
+#include "platform/BlockDevice.h"
 
 #include <array>
 #include <cstdint>

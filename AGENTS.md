@@ -10,10 +10,11 @@ to boot Linux ISOs using the host's native virtualization stack:
 
 - **Linux** -> KVM (`/dev/kvm`)
 
-tinyvmm currently targets Linux only; configuring on any other operating system
-is a hard error. Keep the `platform/` host interfaces (`Hypervisor` / `Vcpu`)
-clean so another host backend can be added later without rewriting the core
-engine.
+tinyvmm currently targets Linux/x86-64 only; configuring on any other operating
+system or CPU architecture is a hard build-time error. The core engine is host-
+and CPU-architecture-agnostic — every OS syscall and CPU-specific facility lives
+behind a `platform/` interface or factory — so a Windows/WHPX or AArch64 port is
+additive and never rewrites the core engine (see "How to extend").
 
 It is intentionally small. Prefer a clean, well-factored core over breadth of
 features.
@@ -25,28 +26,33 @@ code in the folder that matches its responsibility — do not blur the boundarie
 
 | Folder      | Responsibility                                              | Examples |
 |-------------|-------------------------------------------------------------|----------|
-| `core/`     | The hypervisor engine and device-/CPU-facing model; builds on `platform/` and owns the device bus and guest-memory model | `core/main.cpp`, `core/Machine.cpp`, `core/DeviceBus.cpp`, `core/Device.h` |
-| `devices/`  | Device emulation (concrete `IoDevice` implementations)      | `devices/char/Uart16550.cpp`, `devices/virtio/VirtioScsi.cpp` |
-| `platform/` | Host backends, the backend factory, and the host-abstraction interfaces `core/` builds on | `platform/Hypervisor.h`, `platform/Vcpu.h`, `platform/InterruptController.h`, `platform/kvm/KvmHypervisor.cpp` |
+| `core/`     | The host- and CPU-architecture-agnostic hypervisor engine and device model; owns the device bus, PCI model, ACPI/PVH, and the block pool | `core/main.cpp`, `core/Machine.cpp`, `core/DeviceBus.cpp`, `core/Device.h` |
+| `devices/`  | Device emulation (concrete `IoDevice`/`MmioDevice` implementations); OS-agnostic | `devices/char/Uart16550.cpp`, `devices/virtio/VirtioScsi.cpp` |
+| `platform/` | Host backends and every OS-/arch-specific service, behind interfaces & factories `core/` builds on: hypervisor, guest memory, console I/O, logging, block and network backends | `platform/kvm/KvmVcpu.cpp`, `platform/GuestMemory.cpp`, `platform/BlockBackend.h`, `platform/NetworkBackend.h` |
 
 Architectural rules:
 
 - **Dependencies point down, toward `platform/`.** The layering is strict and
   one-directional: `platform/` depends on nothing internal, `core/` depends only
   on `platform/`, and `devices/` depends on `core/` and `platform/`. The
-  host-abstraction interfaces a backend implements or hands upward (`Hypervisor`
-  and `MemoryRegion` in `platform/Hypervisor.h`; `MsiController` /
-  `LegacyInterruptController` in `platform/InterruptController.h`; `NetworkBackend`;
-  and `Vcpu` plus the `GuestIoDispatcher` a vCPU calls on a trapped access, both
-  in `platform/Vcpu.h`) live in `platform/`. The engine and device model
-  (`IoDevice`, `MmioDevice`, `GuestExitRequested` in `core/Device.h`; `PciDevice`;
-  `GuestMemory`; and the `DeviceBus` that implements `GuestIoDispatcher`) lives in
-  `core/`. The sole exception is the composition root `core/main.cpp`, which wires
-  concrete devices and the backend together and may include from any layer.
-- **Backends are interchangeable.** Anything OS-specific (syscalls, `ioctl`s,
-  register/reset state) belongs in `platform/`. The selection of a backend
-  happens once, in `platform/Backend.cpp::createHostHypervisor()`, guarded by
-  `__linux__` (any other target is a compile-time error).
+  host-abstraction interfaces and every OS-specific service live in `platform/`:
+  the backend (`Hypervisor`, `Vcpu`, `GuestIoDispatcher`, `MemoryRegion`,
+  `MsiController`/`LegacyInterruptController`), guest memory (`GuestMemory`),
+  console I/O (`Console`/`ConsoleStream`/`ConsoleHost`), logging, and the block
+  (`BlockDevice` + `createBlockDevice`) and network (`NetworkBackend` +
+  `createNetworkBackends`) backends. The engine and device model (`IoDevice`,
+  `MmioDevice`, `GuestExitRequested` in `core/Device.h`; `PciDevice`; `DeviceBus`;
+  `BlockPool`; ACPI/PVH) lives in `core/`. The sole exception is the composition
+  root `core/main.cpp`, which wires concrete devices and the backend together and
+  may include from any layer.
+- **Host- and CPU-specifics live only in `platform/`.** `core/` and `devices/`
+  must never call an OS syscall/`ioctl` or use a CPU-architecture-specific
+  facility directly; wrap it behind a `platform/` interface or factory instead.
+  The host backend is selected once in
+  `platform/Backend.cpp::createHostHypervisor()` (guarded by `__linux__` /
+  `_WIN32`); `platform/CMakeLists.txt` compiles the matching OS sources and,
+  within Linux, the CPU-arch-specific KVM vCPU (x86-64 today). An unsupported OS
+  or architecture is a build-time error, so a port is purely additive.
 - **Includes are quoted and rooted at the repository.** Write
   `#include "core/Machine.h"`, never relative `../` paths.
 
@@ -131,13 +137,30 @@ fits already in the codebase:
 2. Add the `.cpp` to `devices/CMakeLists.txt`.
 3. Register it in `core/main.cpp` with `machine.addIoDevice(first, last, device)`.
 
-**Add a platform backend:**
+**Add a platform (host) backend — e.g. a Windows/WHPX port:**
 1. Implement the `platform/` `Hypervisor` and `Vcpu` interfaces under
    `platform/<name>/`, driving guest port-I/O and MMIO through the
    `GuestIoDispatcher&` handed to `createVcpu` (never reach into `core/`).
-2. Wire selection into `platform/Backend.cpp` behind the right OS macro and add
-   the sources to `platform/CMakeLists.txt` under the matching branch.
-3. Keep all OS-specific headers and calls inside that folder.
+2. Provide the OS's implementations of the host-service seams: `GuestMemory`
+   (RAM + read-only file mapping), the `Console`/`ConsoleStream`/`ConsoleHost`
+   host I/O, `createBlockDevice` (`platform/BlockBackend.h`), and
+   `createNetworkBackends` (`platform/NetworkBackend.h`).
+3. Wire selection into `platform/Backend.cpp` behind the right OS macro and add
+   the sources to `platform/CMakeLists.txt` under the matching branch. Keep all
+   OS-specific headers and calls inside `platform/`.
+
+**Add an accelerated block backend — e.g. Linux io_uring or Windows IO Ring:**
+- Implement `BlockDevice` (`platform/BlockDevice.h`) with the new backend and
+  return it from `createBlockDevice` (`platform/BlockBackend.h`), selecting it by
+  host capability. Nothing in `core/` (the `BlockPool`) or `devices/`
+  (`VirtioScsi`) changes.
+
+**Add a CPU-architecture (guest) port — e.g. AArch64:**
+- The KVM guest bring-up (register/reset state, CPUID, in-kernel PIC/PIT) is
+  x86-64 only (guarded by `__x86_64__`). An AArch64 vCPU (`KVM_ARM_VCPU_INIT`,
+  GICv3, PL011 UART, virtio-mmio, FDT boot instead of PVH) is a new
+  arch-specific source selected by `CMAKE_SYSTEM_PROCESSOR` in
+  `platform/CMakeLists.txt`, alongside the x86 sources.
 
 ## Commit messages
 

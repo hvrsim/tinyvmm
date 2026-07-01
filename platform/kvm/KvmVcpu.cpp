@@ -21,6 +21,13 @@
 #include <thread>
 #include <utility>
 
+// The KVM guest bring-up below is x86-64 specific (real-mode/PVH entry state,
+// GDT/IDT layout, segment registers, CPUID). An AArch64 KVM vCPU is a separate
+// backend (KVM_ARM_VCPU_INIT, GICv3, virtio-mmio, FDT boot) — see AGENTS.md.
+#if !defined(__x86_64__)
+#error "platform/kvm/KvmVcpu.cpp implements the x86-64 vCPU; no AArch64 backend yet"
+#endif
+
 namespace tinyvmm {
 
 namespace {

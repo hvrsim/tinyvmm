@@ -1,13 +1,9 @@
-#include "core/Console.h"
-#include "core/ConsoleStream.h"
 #include "core/IniFile.h"
-#include "core/Logging.h"
 #include "core/Machine.h"
 #include "core/SerialPort.h"
 #include "core/acpi/AcpiPlatform.h"
 #include "core/acpi/AcpiPm.h"
 #include "core/block/BlockPool.h"
-#include "core/block/FileBlockDevice.h"
 #include "devices/char/Cmos.h"
 #include "devices/char/Uart16550.h"
 #include "devices/debug/DebugExit.h"
@@ -15,6 +11,10 @@
 #include "devices/pci/PciHostBridge.h"
 #include "devices/virtio/VirtioNet.h"
 #include "devices/virtio/VirtioScsi.h"
+#include "platform/BlockBackend.h"
+#include "platform/Console.h"
+#include "platform/ConsoleStream.h"
+#include "platform/Logging.h"
 #include "platform/NetworkBackend.h"
 
 #include <algorithm>
@@ -737,7 +737,7 @@ int runVirtualMachine(VmConfig config)
     disks.reserve(config.disks.size());
     for (const DiskConfig& diskConfig : config.disks) {
         const std::uint32_t blockSize = diskConfig.cdrom ? 2048 : 512;
-        auto backing = std::make_unique<FileBlockDevice>(diskConfig.path, diskConfig.readOnly, blockSize);
+        auto backing = createBlockDevice(diskConfig.path, diskConfig.readOnly, blockSize);
         auto disk = std::make_unique<VirtioScsi>(std::move(backing), blockPool, requestQueues, diskConfig.cdrom,
             machine.guestRam(), machine.msiController());
         pciHostBridge.addDevice(0, allocatePciDevice(nextPciDevice), 0, *disk);
@@ -750,7 +750,7 @@ int runVirtualMachine(VmConfig config)
         // backend may return fewer queues if the TAP is not multiqueue-capable.
         const auto desiredPairs = static_cast<std::uint16_t>(
             std::min<std::uint32_t>(std::max<std::uint32_t>(config.machine.cpuCount, 1), VirtioNet::MaxQueuePairs));
-        auto backends = createTapNetworkBackends(config.network.tapName, desiredPairs);
+        auto backends = createNetworkBackends(config.network.tapName, desiredPairs);
         const auto netQueuePairs = static_cast<std::uint16_t>(backends.size());
         net = std::make_unique<VirtioNet>(
             std::move(backends), netQueuePairs, machine.guestRam(), machine.msiController(), config.network.mac);

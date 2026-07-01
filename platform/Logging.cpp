@@ -1,6 +1,6 @@
-#include "core/Logging.h"
+#include "platform/Logging.h"
 
-#include "core/ConsoleStream.h"
+#include "platform/ConsoleStream.h"
 
 #include <cstdint>
 #include <iostream>

@@ -1,4 +1,4 @@
-#include "core/Console.h"
+#include "platform/Console.h"
 
 #include <algorithm>
 #include <array>
