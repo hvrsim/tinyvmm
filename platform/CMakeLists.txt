@@ -7,12 +7,13 @@ target_sources(tinyvmm PRIVATE
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # POSIX host-service implementations (arch-neutral: mmap memory, poll/termios
-    # console I/O, TAP networking, positioned file I/O).
+    # console I/O, TAP networking, host-socket reactor, positioned file I/O).
     target_sources(tinyvmm PRIVATE
         ConsoleHost.cpp
         ConsoleStream.cpp
         GuestMemory.cpp
-        NetworkBackend.cpp
+        net/TapNetworkBackend.cpp
+        net/HostSocket.cpp
         block/FileBlockDevice.cpp)
     # The KVM backend's guest bring-up (register/reset state, CPUID, interrupt
     # controller) is CPU-architecture specific.
@@ -30,8 +31,10 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 elseif (WIN32)
     # Windows host backend (WHPX) plus the Windows host services (VirtualAlloc
-    # memory, console HANDLE I/O, IO Ring file backend) slot in here, e.g. under
-    # platform/whp/ and platform/win/.
+    # memory, console HANDLE I/O, IO Ring file backend, a Winsock host-socket
+    # reactor for the userspace network engine, and a wintun/kernel network
+    # backend) slot in here, e.g. under platform/whp/, platform/win/, and
+    # platform/net/.
     message(FATAL_ERROR "tinyvmm: the Windows host backend is not implemented yet (see platform/ seams)")
 else()
     message(FATAL_ERROR "tinyvmm: no host backend for ${CMAKE_SYSTEM_NAME}; implement one under platform/")

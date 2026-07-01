@@ -1,4 +1,4 @@
-#include "platform/NetworkBackend.h"
+#include "platform/net/TapNetworkBackend.h"
 
 #include "platform/Logging.h"
 
@@ -89,6 +89,9 @@ namespace {
 
         [[nodiscard]] std::string_view name() const override { return m_name; }
         [[nodiscard]] std::uint16_t virtioNetHeaderSize() const override { return VnetHeaderSize; }
+
+        [[nodiscard]] NetworkNativeHandle pollHandle() const override { return m_fd; }
+        [[nodiscard]] bool supportsKernelOffload() const override { return true; }
 
         void waitReadable(int timeoutMilliseconds) override
         {
@@ -207,7 +210,7 @@ namespace {
 
 } // namespace
 
-std::vector<std::unique_ptr<NetworkBackend>> createNetworkBackends(std::string_view interfaceName, std::uint16_t queueCount)
+std::vector<std::unique_ptr<NetworkBackend>> createTapNetworkBackends(std::string_view interfaceName, std::uint16_t queueCount)
 {
     const std::uint16_t count = queueCount == 0 ? 1 : queueCount;
     std::vector<std::unique_ptr<NetworkBackend>> backends;

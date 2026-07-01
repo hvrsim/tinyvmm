@@ -2,20 +2,30 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <span>
-#include <string>
 #include <string_view>
-#include <vector>
 
 namespace tinyvmm {
 
-// A scatter/gather segment pointing into guest memory, used for zero-copy frame
-// I/O straight between the guest's virtqueue buffers and the TAP device.
+// A scatter/gather segment pointing into guest memory, used for frame I/O
+// straight between the guest's virtqueue buffers and the backend (zero-copy for
+// the TAP device; the userspace engine parses through them in place).
 struct NetSegment {
     std::uint8_t* data { nullptr };
     std::size_t size { 0 };
 };
+
+// A pollable host handle (a Linux fd today, a Windows HANDLE/SOCKET later) that a
+// backend exposes when it owns a real kernel queue, or InvalidNetworkHandle for a
+// backend with no such handle (the userspace engine). This is the seam the future
+// vhost-net/irqfd/ioeventfd offload builds on: to move the data path into the
+// kernel the TAP queue fd is handed to vhost, the guest's queue kick is wired to
+// it through ioeventfd, and completions are delivered back with irqfd — so the
+// device model surrenders the queue via this handle instead of running its own
+// RX thread and MSI-X injection. Kept as an opaque integer so this portable seam
+// never names an OS handle type.
+using NetworkNativeHandle = std::intptr_t;
+inline constexpr NetworkNativeHandle InvalidNetworkHandle = -1;
 
 class NetworkBackend {
 public:
@@ -45,15 +55,21 @@ public:
     // packets to queues the guest has brought up. The default is a no-op.
     virtual void setQueueActive(bool active) { static_cast<void>(active); }
 
+    // The backend's pollable host handle, or InvalidNetworkHandle when it has
+    // none. Only a backend that owns a real kernel queue (the TAP device) returns
+    // a handle; the userspace engine returns InvalidNetworkHandle. See
+    // NetworkNativeHandle: this is where vhost-net offload will take the queue.
+    [[nodiscard]] virtual NetworkNativeHandle pollHandle() const { return InvalidNetworkHandle; }
+
+    // Whether this backend's data path can be handed to an in-kernel accelerator
+    // (vhost-net). True only for a kernel-queue backend; the userspace engine
+    // cannot be offloaded and returns false. A future transport consults this to
+    // decide whether to wire ioeventfd/irqfd and surrender the queue to vhost
+    // instead of servicing it in userspace.
+    [[nodiscard]] virtual bool supportsKernelOffload() const { return false; }
+
 protected:
     NetworkBackend() = default;
 };
-
-// Creates one NetworkBackend per queue (queueCount backends bound to a single
-// host interface) for a queue-per-core virtio-net. This is the host-network seam:
-// the Linux backend is a multiqueue TAP today, and a Windows backend (e.g.
-// wintun) would plug in here behind the same signature.
-[[nodiscard]] std::vector<std::unique_ptr<NetworkBackend>> createNetworkBackends(
-    std::string_view interfaceName, std::uint16_t queueCount);
 
 } // namespace tinyvmm
