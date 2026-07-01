@@ -10,7 +10,7 @@ namespace tinyvmm {
 
 // The legacy platform chipset: the fixed-function I/O a PC southbridge exposes on
 // the ISA/LPC bus, gathered into one device so the device model stays small. It
-// provides three otherwise-trivial functions on their standard ports:
+// provides four otherwise-trivial functions on their standard ports:
 //
 //   - MC146818 CMOS/RTC (0x70 index, 0x71 data): a live real-time clock derived
 //     from the host wall clock, the control/status registers, battery-backed CMOS
@@ -26,14 +26,14 @@ namespace tinyvmm {
 //   - the hardware-reduced ACPI sleep-control/status and reset registers the FADT
 //     advertises: entering S5 (soft-off) or writing the reset value requests a
 //     clean VM shutdown, just like a real machine powering off.
-class Chipset final : public IoDevice {
+class IsaDevice final : public IoDevice {
 public:
     static constexpr std::uint16_t RtcIndexPort = 0x70;
     static constexpr std::uint16_t RtcDataPort = 0x71;
     static constexpr std::uint16_t I8042CommandPort = 0x64;
     static constexpr std::uint16_t DebugExitPort = 0x501;
 
-    explicit Chipset(std::uint64_t ramBytes);
+    explicit IsaDevice(std::uint64_t ramBytes);
 
     [[nodiscard]] std::uint32_t ioRead(std::uint16_t port, std::uint8_t size) override;
     void ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value) override;

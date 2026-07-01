@@ -46,7 +46,7 @@ depends on both.
   stack that reverse-engineers virtio-net frames onto host sockets), `acpi/` table
   generation, the PVH boot protocol and ELF loader).
 - `devices/` — OS-agnostic device emulation: `char/Uart16550`, the
-  `isa/Chipset` glue device (MC146818 RTC, i8042 reset, and isa-debug-exit),
+  `chipset/IsaDevice` glue device (MC146818 RTC, i8042 reset, and isa-debug-exit),
   `pci/PciHostBridge`, and
   `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioScsi`/`VirtioNet`.
 - `platform/` — the Linux/KVM backend plus every OS-/arch-specific service the

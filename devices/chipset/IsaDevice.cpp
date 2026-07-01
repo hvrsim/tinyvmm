@@ -1,4 +1,4 @@
-#include "devices/isa/Chipset.h"
+#include "devices/chipset/IsaDevice.h"
 
 #include "core/Device.h"
 #include "core/acpi/AcpiPlatform.h"
@@ -28,7 +28,7 @@ namespace {
 
 } // namespace
 
-Chipset::Chipset(std::uint64_t ramBytes)
+IsaDevice::IsaDevice(std::uint64_t ramBytes)
 {
     const std::uint64_t below4g = std::min<std::uint64_t>(ramBytes, FourGiB);
 
@@ -57,7 +57,7 @@ Chipset::Chipset(std::uint64_t ramBytes)
     m_staged = hostTime();
 }
 
-std::uint32_t Chipset::ioRead(std::uint16_t port, std::uint8_t)
+std::uint32_t IsaDevice::ioRead(std::uint16_t port, std::uint8_t)
 {
     switch (port) {
     case RtcDataPort: {
@@ -71,7 +71,7 @@ std::uint32_t Chipset::ioRead(std::uint16_t port, std::uint8_t)
     }
 }
 
-void Chipset::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value)
+void IsaDevice::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value)
 {
     switch (port) {
     case RtcIndexPort: {
@@ -110,28 +110,28 @@ void Chipset::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value
     }
 }
 
-void Chipset::writeWord(std::uint8_t index, std::uint16_t value)
+void IsaDevice::writeWord(std::uint8_t index, std::uint16_t value)
 {
     m_registers[index] = static_cast<std::uint8_t>(value & 0xff);
     m_registers[index + 1] = static_cast<std::uint8_t>(value >> 8);
 }
 
-bool Chipset::clockHalted() const
+bool IsaDevice::clockHalted() const
 {
     return (m_registers[0x0b] & StatusBSet) != 0;
 }
 
-bool Chipset::binaryMode() const
+bool IsaDevice::binaryMode() const
 {
     return (m_registers[0x0b] & StatusBBinary) != 0;
 }
 
-bool Chipset::twentyFourHour() const
+bool IsaDevice::twentyFourHour() const
 {
     return (m_registers[0x0b] & StatusB24Hour) != 0;
 }
 
-bool Chipset::updateInProgress() const
+bool IsaDevice::updateInProgress() const
 {
     if (clockHalted())
         return false;
@@ -143,7 +143,7 @@ bool Chipset::updateInProgress() const
     return micros >= MicrosPerSecond - UpdateWindowMicros;
 }
 
-bool Chipset::isClockRegister(std::uint8_t index)
+bool IsaDevice::isClockRegister(std::uint8_t index)
 {
     switch (index) {
     case 0x00: // Seconds.
@@ -160,7 +160,7 @@ bool Chipset::isClockRegister(std::uint8_t index)
     }
 }
 
-Chipset::DateTime Chipset::hostTime() const
+IsaDevice::DateTime IsaDevice::hostTime() const
 {
     namespace ch = std::chrono;
     const auto now = ch::system_clock::now() + ch::seconds { m_timeOffsetSeconds };
@@ -181,21 +181,21 @@ Chipset::DateTime Chipset::hostTime() const
     return result;
 }
 
-std::uint8_t Chipset::encode(int value) const
+std::uint8_t IsaDevice::encode(int value) const
 {
     if (binaryMode())
         return static_cast<std::uint8_t>(value);
     return static_cast<std::uint8_t>(((value / 10) << 4) | (value % 10));
 }
 
-int Chipset::decode(std::uint8_t value) const
+int IsaDevice::decode(std::uint8_t value) const
 {
     if (binaryMode())
         return value;
     return ((value >> 4) * 10) + (value & 0x0f);
 }
 
-std::uint8_t Chipset::encodeHour(int hour24) const
+std::uint8_t IsaDevice::encodeHour(int hour24) const
 {
     if (twentyFourHour())
         return encode(hour24);
@@ -211,7 +211,7 @@ std::uint8_t Chipset::encodeHour(int hour24) const
     return encoded;
 }
 
-int Chipset::decodeHour(std::uint8_t value) const
+int IsaDevice::decodeHour(std::uint8_t value) const
 {
     if (twentyFourHour())
         return decode(value & 0x7f);
@@ -224,7 +224,7 @@ int Chipset::decodeHour(std::uint8_t value) const
     return hour24;
 }
 
-std::uint8_t Chipset::renderClockRegister(Register reg) const
+std::uint8_t IsaDevice::renderClockRegister(Register reg) const
 {
     const DateTime time = clockHalted() ? m_staged : hostTime();
     switch (reg) {
@@ -249,7 +249,7 @@ std::uint8_t Chipset::renderClockRegister(Register reg) const
     }
 }
 
-void Chipset::stageClockRegister(Register reg, std::uint8_t value)
+void IsaDevice::stageClockRegister(Register reg, std::uint8_t value)
 {
     switch (reg) {
     case Register::Seconds:
@@ -281,7 +281,7 @@ void Chipset::stageClockRegister(Register reg, std::uint8_t value)
     }
 }
 
-void Chipset::commitStagedTime()
+void IsaDevice::commitStagedTime()
 {
     namespace ch = std::chrono;
     const int month = std::clamp(m_staged.month, 1, 12);
@@ -301,7 +301,7 @@ void Chipset::commitStagedTime()
     m_timeOffsetSeconds = (guest - host).count();
 }
 
-std::uint8_t Chipset::rtcRead() const
+std::uint8_t IsaDevice::rtcRead() const
 {
     if (isClockRegister(m_index))
         return renderClockRegister(static_cast<Register>(m_index));
@@ -319,7 +319,7 @@ std::uint8_t Chipset::rtcRead() const
     }
 }
 
-void Chipset::rtcWrite(std::uint8_t value)
+void IsaDevice::rtcWrite(std::uint8_t value)
 {
     if (isClockRegister(m_index)) {
         const Register reg = static_cast<Register>(m_index);

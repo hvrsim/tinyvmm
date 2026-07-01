@@ -1,6 +1,6 @@
 target_sources(tinyvmm PRIVATE
     char/Uart16550.cpp
-    isa/Chipset.cpp
+    chipset/IsaDevice.cpp
     pci/PciHostBridge.cpp
     virtio/VirtQueue.cpp
     virtio/VirtioPciDevice.cpp
