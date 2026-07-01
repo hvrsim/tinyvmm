@@ -113,7 +113,7 @@ VirtioNet::VirtioNet(std::vector<std::unique_ptr<NetworkBackend>> backends, std:
     m_activePairs = 1;
     m_backendHeaderSize = m_pairs.front()->backend->virtioNetHeaderSize();
 
-    logInfo("virtio-net: TAP {} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} ({} queue pair{})",
+    logInfo("virtio-net: {} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} ({} queue pair{})",
         m_pairs.front()->backend->name(), m_mac[0], m_mac[1], m_mac[2], m_mac[3], m_mac[4], m_mac[5],
         m_queuePairs, m_queuePairs == 1 ? "" : "s");
 
