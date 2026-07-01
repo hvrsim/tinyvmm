@@ -45,10 +45,10 @@ depends on both.
   request pool (`BlockPool`), the portable `net/` userspace network engine (a NAT
   stack that reverse-engineers virtio-net frames onto host sockets), `acpi/` table
   generation, the PVH boot protocol and ELF loader).
-- `devices/` — OS-agnostic device emulation: `char/Uart16550`/`Cmos`,
-  `isa/I8042Controller`, `pci/PciHostBridge`,
-  `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioScsi`/`VirtioNet`,
-  `debug/DebugExit`.
+- `devices/` — OS-agnostic device emulation: `char/Uart16550`, the
+  `isa/Chipset` glue device (MC146818 RTC, i8042 reset, and isa-debug-exit),
+  `pci/PciHostBridge`, and
+  `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioScsi`/`VirtioNet`.
 - `platform/` — the Linux/KVM backend plus every OS-/arch-specific service the
   engine builds on: the hypervisor (`Hypervisor`, `Vcpu`, `GuestIoDispatcher`,
   `MsiController`/`LegacyInterruptController`, `MemoryRegion`), guest memory

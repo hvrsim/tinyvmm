@@ -8,22 +8,29 @@
 
 namespace tinyvmm {
 
-// The MC146818 CMOS/RTC at ports 0x70 (index) and 0x71 (data). It presents a
-// live real-time clock derived from the host wall clock, the standard control
-// and status registers, a battery-backed CMOS RAM, and the memory-size
-// registers that firmware (OVMF) reads to discover how much RAM is present.
+// The legacy platform chipset: the fixed-function I/O a PC southbridge exposes on
+// the ISA/LPC bus, gathered into one device so the device model stays small. It
+// provides three otherwise-trivial functions on their standard ports:
 //
-// The clock honours Status Register B (BCD/binary data mode and 12/24-hour
-// mode) and simulates the update-in-progress (UIP) flag so guests can read a
-// coherent time. A guest may set the clock by halting it with the SET bit,
-// writing the time and date registers, then clearing SET; the new time is kept
-// as an offset from the host clock so it continues to advance afterwards.
-class Cmos final : public IoDevice {
+//   - MC146818 CMOS/RTC (0x70 index, 0x71 data): a live real-time clock derived
+//     from the host wall clock, the control/status registers, battery-backed CMOS
+//     RAM, and the memory-size registers firmware (OVMF) reads to size RAM. The
+//     clock honours Status Register B (BCD/binary and 12/24-hour mode) and the
+//     update-in-progress flag; a guest sets it by halting the clock with the SET
+//     bit, writing the time registers, then clearing SET (kept as an offset from
+//     the host clock so it keeps advancing).
+//   - i8042 keyboard-controller command port (0x64): the 0xFE pulse a guest uses
+//     to reset the machine requests a clean VM shutdown.
+//   - QEMU isa-debug-exit port (0x501): a guest write requests shutdown, letting
+//     test payloads signal completion without relying on HLT.
+class Chipset final : public IoDevice {
 public:
-    static constexpr std::uint16_t IndexPort = 0x70;
-    static constexpr std::uint16_t DataPort = 0x71;
+    static constexpr std::uint16_t RtcIndexPort = 0x70;
+    static constexpr std::uint16_t RtcDataPort = 0x71;
+    static constexpr std::uint16_t I8042CommandPort = 0x64;
+    static constexpr std::uint16_t DebugExitPort = 0x501;
 
-    explicit Cmos(std::uint64_t ramBytes);
+    explicit Chipset(std::uint64_t ramBytes);
 
     [[nodiscard]] std::uint32_t ioRead(std::uint16_t port, std::uint8_t size) override;
     void ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value) override;
@@ -78,11 +85,11 @@ private:
     void stageClockRegister(Register reg, std::uint8_t value);
     void commitStagedTime();
 
-    [[nodiscard]] std::uint8_t readData() const;
-    void writeData(std::uint8_t value);
+    [[nodiscard]] std::uint8_t rtcRead() const;
+    void rtcWrite(std::uint8_t value);
 
     std::array<std::uint8_t, 128> m_registers {};
-    mutable std::mutex m_mutex;
+    mutable std::mutex m_rtcMutex;
     std::uint8_t m_index { 0 };
     std::int64_t m_timeOffsetSeconds { 0 }; // guest time = host time + offset.
     DateTime m_staged {}; // edited while the clock is halted via the SET bit.

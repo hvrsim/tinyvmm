@@ -5,10 +5,8 @@
 #include "core/acpi/AcpiPm.h"
 #include "core/block/BlockPool.h"
 #include "core/net/UserspaceNetwork.h"
-#include "devices/char/Cmos.h"
 #include "devices/char/Uart16550.h"
-#include "devices/debug/DebugExit.h"
-#include "devices/isa/I8042Controller.h"
+#include "devices/isa/Chipset.h"
 #include "devices/pci/PciHostBridge.h"
 #include "devices/virtio/VirtioNet.h"
 #include "devices/virtio/VirtioScsi.h"
@@ -745,10 +743,8 @@ int runVirtualMachine(VmConfig config)
     Machine machine(config.machine);
 
     ConsoleStreamRegistry registry;
-    DebugExit debugExit;
     AcpiPm acpiPm;
-    Cmos cmos(config.machine.memorySizeBytes);
-    I8042Controller i8042Controller;
+    Chipset chipset(config.machine.memorySizeBytes);
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
 
@@ -766,10 +762,10 @@ int runVirtualMachine(VmConfig config)
         serialPorts.push_back(std::move(serial));
     }
 
-    machine.addIoDevice(DebugExit::Port, DebugExit::Port, debugExit);
+    machine.addIoDevice(Chipset::DebugExitPort, Chipset::DebugExitPort, chipset);
     machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmLastPort, acpiPm);
-    machine.addIoDevice(Cmos::IndexPort, Cmos::DataPort, cmos);
-    machine.addIoDevice(I8042Controller::FirstPort, I8042Controller::LastPort, i8042Controller);
+    machine.addIoDevice(Chipset::RtcIndexPort, Chipset::RtcDataPort, chipset);
+    machine.addIoDevice(Chipset::I8042CommandPort, Chipset::I8042CommandPort, chipset);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
     machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);

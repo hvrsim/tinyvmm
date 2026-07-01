@@ -1,4 +1,6 @@
-#include "devices/char/Cmos.h"
+#include "devices/isa/Chipset.h"
+
+#include "core/Device.h"
 
 #include <algorithm>
 #include <chrono>
@@ -21,9 +23,11 @@ namespace {
     constexpr std::int64_t UpdateWindowMicros = 244;
     constexpr std::int64_t MicrosPerSecond = 1'000'000;
 
+    constexpr std::uint8_t I8042ResetCommand = 0xfe; // Pulse the CPU reset line.
+
 } // namespace
 
-Cmos::Cmos(std::uint64_t ramBytes)
+Chipset::Chipset(std::uint64_t ramBytes)
 {
     const std::uint64_t below4g = std::min<std::uint64_t>(ramBytes, FourGiB);
 
@@ -52,28 +56,72 @@ Cmos::Cmos(std::uint64_t ramBytes)
     m_staged = hostTime();
 }
 
-void Cmos::writeWord(std::uint8_t index, std::uint16_t value)
+std::uint32_t Chipset::ioRead(std::uint16_t port, std::uint8_t)
+{
+    switch (port) {
+    case RtcDataPort: {
+        std::lock_guard lock(m_rtcMutex);
+        return rtcRead();
+    }
+    case RtcIndexPort:
+        return 0xff; // The RTC index port is write-only.
+    default:
+        return 0; // The i8042 command port and debug-exit port read as zero.
+    }
+}
+
+void Chipset::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value)
+{
+    switch (port) {
+    case RtcIndexPort: {
+        std::lock_guard lock(m_rtcMutex);
+        // The high bit toggles NMI masking; only the register index matters here.
+        m_index = static_cast<std::uint8_t>(value & 0x7f);
+        return;
+    }
+    case RtcDataPort: {
+        std::lock_guard lock(m_rtcMutex);
+        rtcWrite(static_cast<std::uint8_t>(value & 0xff));
+        return;
+    }
+    case DebugExitPort:
+        throw GuestExitRequested { value };
+    case I8042CommandPort:
+        // The 0xFE reset pulse requests a clean shutdown; check every byte lane so
+        // a wide write to the command port is still honoured.
+        for (std::uint8_t i = 0; i < size; ++i) {
+            if (static_cast<std::uint16_t>(port + i) == I8042CommandPort
+                && static_cast<std::uint8_t>(value >> (i * 8)) == I8042ResetCommand)
+                throw GuestExitRequested { 0 };
+        }
+        return;
+    default:
+        return;
+    }
+}
+
+void Chipset::writeWord(std::uint8_t index, std::uint16_t value)
 {
     m_registers[index] = static_cast<std::uint8_t>(value & 0xff);
     m_registers[index + 1] = static_cast<std::uint8_t>(value >> 8);
 }
 
-bool Cmos::clockHalted() const
+bool Chipset::clockHalted() const
 {
     return (m_registers[0x0b] & StatusBSet) != 0;
 }
 
-bool Cmos::binaryMode() const
+bool Chipset::binaryMode() const
 {
     return (m_registers[0x0b] & StatusBBinary) != 0;
 }
 
-bool Cmos::twentyFourHour() const
+bool Chipset::twentyFourHour() const
 {
     return (m_registers[0x0b] & StatusB24Hour) != 0;
 }
 
-bool Cmos::updateInProgress() const
+bool Chipset::updateInProgress() const
 {
     if (clockHalted())
         return false;
@@ -85,7 +133,7 @@ bool Cmos::updateInProgress() const
     return micros >= MicrosPerSecond - UpdateWindowMicros;
 }
 
-bool Cmos::isClockRegister(std::uint8_t index)
+bool Chipset::isClockRegister(std::uint8_t index)
 {
     switch (index) {
     case 0x00: // Seconds.
@@ -102,7 +150,7 @@ bool Cmos::isClockRegister(std::uint8_t index)
     }
 }
 
-Cmos::DateTime Cmos::hostTime() const
+Chipset::DateTime Chipset::hostTime() const
 {
     namespace ch = std::chrono;
     const auto now = ch::system_clock::now() + ch::seconds { m_timeOffsetSeconds };
@@ -123,21 +171,21 @@ Cmos::DateTime Cmos::hostTime() const
     return result;
 }
 
-std::uint8_t Cmos::encode(int value) const
+std::uint8_t Chipset::encode(int value) const
 {
     if (binaryMode())
         return static_cast<std::uint8_t>(value);
     return static_cast<std::uint8_t>(((value / 10) << 4) | (value % 10));
 }
 
-int Cmos::decode(std::uint8_t value) const
+int Chipset::decode(std::uint8_t value) const
 {
     if (binaryMode())
         return value;
     return ((value >> 4) * 10) + (value & 0x0f);
 }
 
-std::uint8_t Cmos::encodeHour(int hour24) const
+std::uint8_t Chipset::encodeHour(int hour24) const
 {
     if (twentyFourHour())
         return encode(hour24);
@@ -153,7 +201,7 @@ std::uint8_t Cmos::encodeHour(int hour24) const
     return encoded;
 }
 
-int Cmos::decodeHour(std::uint8_t value) const
+int Chipset::decodeHour(std::uint8_t value) const
 {
     if (twentyFourHour())
         return decode(value & 0x7f);
@@ -166,7 +214,7 @@ int Cmos::decodeHour(std::uint8_t value) const
     return hour24;
 }
 
-std::uint8_t Cmos::renderClockRegister(Register reg) const
+std::uint8_t Chipset::renderClockRegister(Register reg) const
 {
     const DateTime time = clockHalted() ? m_staged : hostTime();
     switch (reg) {
@@ -191,7 +239,7 @@ std::uint8_t Cmos::renderClockRegister(Register reg) const
     }
 }
 
-void Cmos::stageClockRegister(Register reg, std::uint8_t value)
+void Chipset::stageClockRegister(Register reg, std::uint8_t value)
 {
     switch (reg) {
     case Register::Seconds:
@@ -223,7 +271,7 @@ void Cmos::stageClockRegister(Register reg, std::uint8_t value)
     }
 }
 
-void Cmos::commitStagedTime()
+void Chipset::commitStagedTime()
 {
     namespace ch = std::chrono;
     const int month = std::clamp(m_staged.month, 1, 12);
@@ -243,7 +291,7 @@ void Cmos::commitStagedTime()
     m_timeOffsetSeconds = (guest - host).count();
 }
 
-std::uint8_t Cmos::readData() const
+std::uint8_t Chipset::rtcRead() const
 {
     if (isClockRegister(m_index))
         return renderClockRegister(static_cast<Register>(m_index));
@@ -253,15 +301,15 @@ std::uint8_t Cmos::readData() const
         return static_cast<std::uint8_t>((m_registers[0x0a] & 0x7f)
             | (updateInProgress() ? StatusAUpdateInProgress : 0x00));
     case Register::StatusC:
-        // Reading Status C clears its interrupt flags; tinyvmm never raises an
-        // RTC interrupt, so no flags are ever set.
+        // Reading Status C clears its interrupt flags; tinyvmm never raises an RTC
+        // interrupt, so no flags are ever set.
         return 0x00;
     default:
         return m_registers[m_index & 0x7f];
     }
 }
 
-void Cmos::writeData(std::uint8_t value)
+void Chipset::rtcWrite(std::uint8_t value)
 {
     if (isClockRegister(m_index)) {
         const Register reg = static_cast<Register>(m_index);
@@ -295,28 +343,6 @@ void Cmos::writeData(std::uint8_t value)
         m_registers[m_index & 0x7f] = value; // Battery-backed CMOS RAM.
         break;
     }
-}
-
-std::uint32_t Cmos::ioRead(std::uint16_t port, std::uint8_t)
-{
-    std::lock_guard lock(m_mutex);
-
-    if (port == DataPort)
-        return readData();
-    return 0xff; // The index port is write-only.
-}
-
-void Cmos::ioWrite(std::uint16_t port, std::uint8_t, std::uint32_t value)
-{
-    std::lock_guard lock(m_mutex);
-
-    if (port == IndexPort) {
-        // The high bit toggles NMI masking; only the register index matters here.
-        m_index = static_cast<std::uint8_t>(value & 0x7f);
-        return;
-    }
-    if (port == DataPort)
-        writeData(static_cast<std::uint8_t>(value & 0xff));
 }
 
 } // namespace tinyvmm
