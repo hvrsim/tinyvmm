@@ -1,6 +1,7 @@
 #include "devices/isa/Chipset.h"
 
 #include "core/Device.h"
+#include "core/acpi/AcpiPlatform.h"
 
 #include <algorithm>
 #include <chrono>
@@ -86,6 +87,15 @@ void Chipset::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value
     }
     case DebugExitPort:
         throw GuestExitRequested { value };
+    case AcpiPmSleepControlPort:
+        // Entering an ACPI sleep state (S5 soft-off carries SLP_EN) powers off.
+        if (value & AcpiPmSleepEnable)
+            throw GuestExitRequested { 0 };
+        return;
+    case AcpiPmResetPort:
+        if ((value & 0xff) == AcpiPmResetValue)
+            throw GuestExitRequested { 0 };
+        return;
     case I8042CommandPort:
         // The 0xFE reset pulse requests a clean shutdown; check every byte lane so
         // a wide write to the command port is still honoured.

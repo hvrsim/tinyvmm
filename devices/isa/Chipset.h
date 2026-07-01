@@ -23,6 +23,9 @@ namespace tinyvmm {
 //     to reset the machine requests a clean VM shutdown.
 //   - QEMU isa-debug-exit port (0x501): a guest write requests shutdown, letting
 //     test payloads signal completion without relying on HLT.
+//   - the hardware-reduced ACPI sleep-control/status and reset registers the FADT
+//     advertises: entering S5 (soft-off) or writing the reset value requests a
+//     clean VM shutdown, just like a real machine powering off.
 class Chipset final : public IoDevice {
 public:
     static constexpr std::uint16_t RtcIndexPort = 0x70;

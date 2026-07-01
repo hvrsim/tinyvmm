@@ -23,9 +23,7 @@ namespace {
 
     constexpr std::uint8_t SystemIoAddressSpace = 1;
     constexpr std::uint8_t ByteAccess = 1;
-    constexpr std::uint8_t DWordAccess = 3;
 
-    constexpr std::uint32_t FadtFlagTmrValExt = 1u << 8;
     constexpr std::uint32_t FadtFlagResetRegSup = 1u << 10;
     constexpr std::uint32_t FadtFlagHwReducedAcpi = 1u << 20;
 
@@ -220,12 +218,11 @@ namespace {
 
         f[108] = 0x32; // Century register in the MC146818-compatible RTC.
         putLeBytes(f + 109, IapcBootArchLegacyDevices | IapcBootArch8042 | IapcBootArchVgaNotPresent, 2);
-        putLeBytes(f + 112, FadtFlagHwReducedAcpi | FadtFlagResetRegSup | FadtFlagTmrValExt, 4);
+        putLeBytes(f + 112, FadtFlagHwReducedAcpi | FadtFlagResetRegSup, 4);
         writeGas(f + 116, systemIoGas(AcpiPmResetPort, 8, ByteAccess));
         f[128] = AcpiPmResetValue;
         f[131] = 5; // ACPI 6.5 minor version, matching Firecracker's table model.
         putLeBytes(f + 140, dsdtAddress, 8); // X_DSDT.
-        writeGas(f + 208, systemIoGas(AcpiPmTimerPort, 32, DWordAccess));
         writeGas(f + 244, systemIoGas(AcpiPmSleepControlPort, 8, ByteAccess));
         writeGas(f + 256, systemIoGas(AcpiPmSleepStatusPort, 8, ByteAccess));
         std::memcpy(f + 268, "TINYVMM ", 8);

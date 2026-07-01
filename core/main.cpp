@@ -2,7 +2,6 @@
 #include "core/Machine.h"
 #include "core/SerialPort.h"
 #include "core/acpi/AcpiPlatform.h"
-#include "core/acpi/AcpiPm.h"
 #include "core/block/BlockPool.h"
 #include "core/net/UserspaceNetwork.h"
 #include "devices/char/Uart16550.h"
@@ -743,7 +742,6 @@ int runVirtualMachine(VmConfig config)
     Machine machine(config.machine);
 
     ConsoleStreamRegistry registry;
-    AcpiPm acpiPm;
     Chipset chipset(config.machine.memorySizeBytes);
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
@@ -763,7 +761,7 @@ int runVirtualMachine(VmConfig config)
     }
 
     machine.addIoDevice(Chipset::DebugExitPort, Chipset::DebugExitPort, chipset);
-    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmLastPort, acpiPm);
+    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmResetPort, chipset);
     machine.addIoDevice(Chipset::RtcIndexPort, Chipset::RtcDataPort, chipset);
     machine.addIoDevice(Chipset::I8042CommandPort, Chipset::I8042CommandPort, chipset);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
