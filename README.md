@@ -20,6 +20,11 @@ deliberately minimal, chipset-free substrate:
   serviced in parallel) feeding a **multithreaded block storage layer**
   (`core/block`): disk transfers are dispatched to a thread pool and run off the
   vCPU threads, across all cores at once, straight in and out of guest memory.
+- Two interchangeable **virtio-net** backends behind one seam: a
+  high-performance **multiqueue TAP** device (zero-copy to the kernel) and a
+  portable **userspace NAT engine** (`core/net`) that reverse-engineers the
+  guest's frames onto ordinary host sockets, so the guest reaches the network
+  with no host configuration.
 
 End to end, it boots a stock Linux PVH kernel that enumerates the virtio-scsi
 HBA, attaches the SCSI disk, and mounts its root filesystem over the serial
@@ -37,8 +42,9 @@ depends on both.
 - `core/` — the host- and architecture-agnostic hypervisor engine and device
   model (`Machine`, the `DeviceBus` that routes trapped vCPU port-I/O and MMIO to
   `IoDevice`/`MmioDevice`, `PciDevice`/`PciConfigSpace`, the portable `block/`
-  request pool (`BlockPool`), `acpi/` table generation, the PVH boot protocol and
-  ELF loader).
+  request pool (`BlockPool`), the portable `net/` userspace network engine (a NAT
+  stack that reverse-engineers virtio-net frames onto host sockets), `acpi/` table
+  generation, the PVH boot protocol and ELF loader).
 - `devices/` — OS-agnostic device emulation: `char/Uart16550`/`Cmos`,
   `isa/I8042Controller`, `pci/PciHostBridge`,
   `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioScsi`/`VirtioNet`,
@@ -48,8 +54,9 @@ depends on both.
   `MsiController`/`LegacyInterruptController`, `MemoryRegion`), guest memory
   (`GuestMemory`), console I/O (`Console`/`ConsoleStream`/`ConsoleHost`), logging,
   the block backend (`BlockDevice` + `createBlockDevice`, the io_uring / IO Ring
-  seam) and the network backend (`NetworkBackend` + `createNetworkBackends`).
-- `scripts/` — helpers to generate bootable test artifacts.
+  seam) and the network seam (`NetworkBackend`): the multiqueue-TAP backend
+  (`net/TapNetworkBackend`) and the host-socket reactor (`net/HostSocket`) the
+  userspace engine drives.
 - `scripts/` — helpers to generate bootable test artifacts.
 
 ## Building
@@ -173,7 +180,7 @@ filepath = "rootfs.img"
 read-only = false
 
 [net]
-tap-device = "tap0"
+mode = "user"
 ```
 
 The initramfs is placed high in guest RAM (below 4 GiB, page-aligned, clear of
@@ -187,16 +194,31 @@ passed with `--config`. Relative paths inside the INI are resolved relative to
 the config file. `[disk]` or `[disk.N]` sections attach virtio-scsi disks in
 file order (one SCSI target per PCI function); a `.iso` filepath is presented
 read-only with 2048-byte blocks regardless of the `read-only` key. `[serial.0]`
-through `[serial.3]` map to the standard x86 COM ports. The optional `[net]`
-section attaches a virtio-net PCI function to an existing Linux TAP interface,
-with `mac-address = "xx:xx:xx:xx:xx:xx"` overriding the default MAC address. The
-NIC is multiqueue: it opens one `IFF_MULTI_QUEUE` TAP queue and exposes one
-virtqueue pair per guest CPU (capped), so receive and transmit scale across
-cores, with the active pair count negotiated through the control queue.
-`[logging]` accepts `enabled`, `output`, and `level` (`info`, `warn`, or
-`error`) and uses the same `stdio`/path output model as serial devices. Enabled
-serial ports and logging must each use a unique output. `boot.cmdline` can be
-either raw kernel command-line text or a path to a text file.
+through `[serial.3]` map to the standard x86 COM ports.
+
+The optional `[net]` section attaches a virtio-net PCI function and picks one of
+two backends with `mode`. Both present the same multiqueue NIC: one virtqueue
+pair per guest CPU (capped), with the active pair count negotiated through the
+control queue, so receive and transmit scale across cores.
+
+- `mode = "tap"` (the default when `tap-device` is set) is the high-performance
+  Linux backend: it opens one `IFF_MULTI_QUEUE` TAP queue per pair and moves
+  frames zero-copy between the guest's virtqueue buffers and the kernel. Requires
+  a preconfigured TAP interface named by `tap-device`.
+- `mode = "user"` (the default when no `tap-device` is set) is the portable
+  userspace NAT engine (`core/net`): it reverse-engineers the guest's
+  Ethernet/ARP/IPv4/ICMP/UDP/TCP frames and bridges flows onto ordinary host
+  sockets, so the guest reaches the network with **no host setup**. It answers
+  ARP and DHCP (leasing the guest `10.0.2.15` behind gateway `10.0.2.2`), replies
+  to gateway pings, and NATs UDP and TCP. `dns = "a.b.c.d"` overrides the DNS
+  server handed to the guest (default `8.8.8.8`).
+
+`mac-address = "xx:xx:xx:xx:xx:xx"` overrides the guest NIC's default MAC in
+either mode. `[logging]` accepts `enabled`, `output`, and `level` (`info`,
+`warn`, or `error`) and uses the same `stdio`/path output model as serial
+devices. Enabled serial ports and logging must each use a unique output.
+`boot.cmdline` can be either raw kernel command-line text or a path to a text
+file.
 
 ## Contributing
 
