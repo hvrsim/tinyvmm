@@ -24,7 +24,7 @@ struct VcpuConfig {
 };
 
 // Abstract virtual CPU. A backend-specific implementation drives the guest with
-// run(), dispatching trapped I/O to the IoBus until the guest halts.
+// run(), dispatching trapped I/O through a GuestIoDispatcher until the guest halts.
 class Vcpu {
 public:
     virtual ~Vcpu() = default;

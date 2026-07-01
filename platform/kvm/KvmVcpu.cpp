@@ -1,7 +1,6 @@
 #include "platform/kvm/KvmVcpu.h"
 
-#include "core/IoBus.h"
-#include "core/MmioBus.h"
+#include "platform/GuestIoDispatcher.h"
 #include "platform/kvm/KvmHypervisor.h"
 
 #include <linux/kvm.h>
@@ -71,7 +70,7 @@ namespace {
 
 } // namespace
 
-std::unique_ptr<Vcpu> KvmVcpu::create(std::uint32_t id, int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config, KvmHypervisor* hypervisor)
+std::unique_ptr<Vcpu> KvmVcpu::create(std::uint32_t id, int vcpuFd, std::size_t mmapSize, GuestIoDispatcher& io, const VcpuConfig& config, KvmHypervisor* hypervisor)
 {
     void* mapping = ::mmap(nullptr, mmapSize, PROT_READ | PROT_WRITE, MAP_SHARED, vcpuFd, 0);
     if (mapping == MAP_FAILED) {
@@ -79,7 +78,7 @@ std::unique_ptr<Vcpu> KvmVcpu::create(std::uint32_t id, int vcpuFd, std::size_t 
         throwErrno("mmap(kvm_run)");
     }
 
-    std::unique_ptr<KvmVcpu> vcpu(new KvmVcpu(id, vcpuFd, mmapSize, static_cast<::kvm_run*>(mapping), ioBus, mmioBus, hypervisor));
+    std::unique_ptr<KvmVcpu> vcpu(new KvmVcpu(id, vcpuFd, mmapSize, static_cast<::kvm_run*>(mapping), io, hypervisor));
 
     if (id == 0) {
         switch (config.bootMode) {
@@ -102,13 +101,12 @@ std::unique_ptr<Vcpu> KvmVcpu::create(std::uint32_t id, int vcpuFd, std::size_t 
     return vcpu;
 }
 
-KvmVcpu::KvmVcpu(std::uint32_t id, int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus, KvmHypervisor* hypervisor)
+KvmVcpu::KvmVcpu(std::uint32_t id, int vcpuFd, std::size_t mmapSize, ::kvm_run* run, GuestIoDispatcher& io, KvmHypervisor* hypervisor)
     : m_vcpuFd(vcpuFd)
     , m_id(id)
     , m_mmapSize(mmapSize)
     , m_run(run)
-    , m_ioBus(ioBus)
-    , m_mmioBus(mmioBus)
+    , m_io(io)
     , m_hypervisor(hypervisor)
 {
     installKvmKickHandler();
@@ -307,9 +305,9 @@ void KvmVcpu::run()
                     if (traceEnabled())
                         trace("[trace] vcpu={} IO out port={:#x} size={} count={} value={:#x} rip={:#x}\n",
                             m_id, m_run->io.port, m_run->io.size, m_run->io.count, value, instructionPointer());
-                    m_ioBus.write(m_run->io.port, m_run->io.size, value);
+                    m_io.ioWrite(m_run->io.port, m_run->io.size, value);
                 } else {
-                    std::uint32_t value = m_ioBus.read(m_run->io.port, m_run->io.size);
+                    std::uint32_t value = m_io.ioRead(m_run->io.port, m_run->io.size);
                     std::memcpy(slot, &value, m_run->io.size);
                     if (traceEnabled())
                         trace("[trace] vcpu={} IO in port={:#x} size={} count={} value={:#x} rip={:#x}\n",
@@ -322,12 +320,12 @@ void KvmVcpu::run()
             std::uint64_t value = 0;
             if (m_run->mmio.is_write) {
                 std::memcpy(&value, m_run->mmio.data, m_run->mmio.len);
-                if (!m_mmioBus.tryWrite(m_run->mmio.phys_addr, m_run->mmio.len, value)) {
+                if (!m_io.mmioWrite(m_run->mmio.phys_addr, m_run->mmio.len, value)) {
                     // Unhandled MMIO write (e.g. read-only firmware flash
                     // probe) is dropped.
                 }
             } else {
-                if (!m_mmioBus.tryRead(m_run->mmio.phys_addr, m_run->mmio.len, value))
+                if (!m_io.mmioRead(m_run->mmio.phys_addr, m_run->mmio.len, value))
                     value = ~std::uint64_t { 0 }; // Absent device reads as all-ones.
                 std::memcpy(m_run->mmio.data, &value, m_run->mmio.len);
             }

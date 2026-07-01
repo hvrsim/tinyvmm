@@ -1,4 +1,4 @@
-#include "core/Hypervisor.h"
+#include "platform/Hypervisor.h"
 
 #if defined(__linux__)
 #include "platform/kvm/KvmHypervisor.h"

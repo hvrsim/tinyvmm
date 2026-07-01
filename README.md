@@ -30,17 +30,24 @@ A PVH serial stub remains as the smallest smoke test.
 
 ## Layout
 
-- `core/` — hypervisor model and interfaces (`Machine`, `Hypervisor`, `Vcpu`,
-  `GuestMemory`, `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`,
-  `PciDevice`/`PciConfigSpace`, the `Console`/`ConsoleStream`/`ConsoleHost`
-  console abstraction, the `block/` storage layer (`BlockDevice`,
-  `FileBlockDevice`, `BlockPool`), `acpi/` table generation, the PVH boot
-  protocol and ELF loader).
+The three source folders form a strict, one-directional stack: `platform/`
+depends on nothing internal, `core/` depends only on `platform/`, and `devices/`
+depends on both.
+
+- `core/` — the hypervisor engine and device model (`Machine`,
+  `IoBus`/`IoDevice`, `MmioBus`/`MmioDevice`, `GuestMemory`, the `GuestIoRouter`
+  that services trapped vCPU I/O, `PciDevice`/`PciConfigSpace`, the
+  `Console`/`ConsoleStream`/`ConsoleHost` console abstraction, the `block/`
+  storage layer (`BlockDevice`, `FileBlockDevice`, `BlockPool`), `acpi/` table
+  generation, the PVH boot protocol and ELF loader).
 - `devices/` — device emulation: `char/Uart16550`/`Cmos`,
   `isa/I8042Controller`, `pci/PciHostBridge`,
   `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioScsi`/`VirtioNet`,
   `debug/DebugExit`.
-- `platform/` — the Linux/KVM backend and backend factory.
+- `platform/` — the Linux/KVM backend, the backend factory, and the
+  host-abstraction interfaces `core/` builds on (`Hypervisor`, `Vcpu`,
+  `MsiController`, `LegacyInterruptController`, `MemoryRegion`, `NetworkBackend`,
+  and the `GuestIoDispatcher` a vCPU uses to reach the device model).
 - `scripts/` — helpers to generate bootable test artifacts.
 
 ## Building

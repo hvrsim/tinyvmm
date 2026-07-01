@@ -3,7 +3,6 @@
 #include "core/IniFile.h"
 #include "core/Logging.h"
 #include "core/Machine.h"
-#include "core/NetworkBackend.h"
 #include "core/SerialPort.h"
 #include "core/acpi/AcpiPlatform.h"
 #include "core/acpi/AcpiPm.h"
@@ -16,6 +15,7 @@
 #include "devices/pci/PciHostBridge.h"
 #include "devices/virtio/VirtioNet.h"
 #include "devices/virtio/VirtioScsi.h"
+#include "platform/NetworkBackend.h"
 
 #include <algorithm>
 #include <array>

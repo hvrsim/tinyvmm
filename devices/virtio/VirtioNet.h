@@ -1,7 +1,7 @@
 #pragma once
 
-#include "core/NetworkBackend.h"
 #include "devices/virtio/VirtioPciDevice.h"
+#include "platform/NetworkBackend.h"
 
 #include <array>
 #include <atomic>

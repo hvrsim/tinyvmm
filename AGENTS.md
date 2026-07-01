@@ -11,8 +11,9 @@ to boot Linux ISOs using the host's native virtualization stack:
 - **Linux** -> KVM (`/dev/kvm`)
 
 tinyvmm currently targets Linux only; configuring on any other operating system
-is a hard error. Keep the `Hypervisor` / `Vcpu` interfaces clean so another host
-backend can be added later without rewriting core code.
+is a hard error. Keep the `platform/` host interfaces (`Hypervisor` / `Vcpu`)
+clean so another host backend can be added later without rewriting the core
+engine.
 
 It is intentionally small. Prefer a clean, well-factored core over breadth of
 features.
@@ -24,16 +25,23 @@ code in the folder that matches its responsibility — do not blur the boundarie
 
 | Folder      | Responsibility                                              | Examples |
 |-------------|-------------------------------------------------------------|----------|
-| `core/`     | Core hypervisor model and the interfaces everything else implements | `core/main.cpp`, `core/Machine.cpp`, `core/Hypervisor.h`, `core/Vcpu.h`, `core/IoBus.cpp` |
+| `core/`     | The hypervisor engine and device-/CPU-facing model; builds on `platform/` and owns the device buses and guest-memory model | `core/main.cpp`, `core/Machine.cpp`, `core/IoBus.cpp`, `core/IoDevice.h`, `core/GuestIoRouter.h` |
 | `devices/`  | Device emulation (concrete `IoDevice` implementations)      | `devices/char/Uart16550.cpp`, `devices/virtio/VirtioScsi.cpp` |
-| `platform/` | Operating-system-specific backends and the backend factory  | `platform/kvm/KvmHypervisor.cpp`, `platform/kvm/KvmVcpu.cpp` |
+| `platform/` | Host backends, the backend factory, and the host-abstraction interfaces `core/` builds on | `platform/Hypervisor.h`, `platform/Vcpu.h`, `platform/GuestIoDispatcher.h`, `platform/kvm/KvmHypervisor.cpp` |
 
 Architectural rules:
 
-- **Dependencies point inward.** `devices/` and `platform/` may include `core/`;
-  `core/` must never include from `devices/` or `platform/`. Cross-cutting
-  abstractions (e.g. `IoDevice`, `Hypervisor`, `Vcpu`, `IoBus`, `GuestMemory`)
-  live in `core/`.
+- **Dependencies point down, toward `platform/`.** The layering is strict and
+  one-directional: `platform/` depends on nothing internal, `core/` depends only
+  on `platform/`, and `devices/` depends on `core/` and `platform/`. The
+  host-abstraction interfaces a backend implements or hands upward (`Hypervisor`,
+  `Vcpu`, `MsiController`, `LegacyInterruptController`, `MemoryRegion`,
+  `NetworkBackend`, and the `GuestIoDispatcher` a vCPU calls on a trapped access)
+  live in `platform/`. The engine and device model (`IoDevice`, `MmioDevice`,
+  `PciDevice`, `IoBus`, `MmioBus`, `GuestMemory`, and the `GuestIoRouter` that
+  implements `GuestIoDispatcher`) lives in `core/`. The sole exception is the
+  composition root `core/main.cpp`, which wires concrete devices and the backend
+  together and may include from any layer.
 - **Backends are interchangeable.** Anything OS-specific (syscalls, `ioctl`s,
   register/reset state) belongs in `platform/`. The selection of a backend
   happens once, in `platform/Backend.cpp::createHostHypervisor()`, guarded by
@@ -122,7 +130,9 @@ fits already in the codebase:
 3. Register it in `core/main.cpp` with `machine.addIoDevice(first, last, device)`.
 
 **Add a platform backend:**
-1. Implement `Hypervisor` and `Vcpu` under `platform/<name>/`.
+1. Implement the `platform/` `Hypervisor` and `Vcpu` interfaces under
+   `platform/<name>/`, driving guest port-I/O and MMIO through the
+   `GuestIoDispatcher&` handed to `createVcpu` (never reach into `core/`).
 2. Wire selection into `platform/Backend.cpp` behind the right OS macro and add
    the sources to `platform/CMakeLists.txt` under the matching branch.
 3. Keep all OS-specific headers and calls inside that folder.
@@ -153,4 +163,6 @@ platform/kvm: dispatch trapped port I/O to the device bus
 - Builds clean with `-Wall -Wextra -Wpedantic`, zero warnings.
 - `clang-format` produces no diff.
 - New behavior is exercised (the PVH serial stub or Linux boot path must still work on KVM).
-- No `core/` -> `devices/` or `core/` -> `platform/` dependency was introduced.
+- The layering holds: `platform/` includes nothing from `core/` or `devices/`,
+  and `core/` includes nothing from `devices/` (the composition root
+  `core/main.cpp` is the only place allowed to include any layer).

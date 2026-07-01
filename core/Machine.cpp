@@ -5,8 +5,8 @@
 #include "core/IoDevice.h"
 #include "core/PciDevice.h"
 #include "core/PvhImage.h"
-#include "core/Vcpu.h"
 #include "core/acpi/AcpiTables.h"
+#include "platform/Vcpu.h"
 
 #include <algorithm>
 #include <array>
@@ -217,7 +217,7 @@ void Machine::run()
     std::vector<std::unique_ptr<Vcpu>> vcpus;
     vcpus.reserve(m_cpuCount);
     for (std::uint32_t id = 0; id < m_cpuCount; ++id)
-        vcpus.push_back(m_hypervisor->createVcpu(id, m_ioBus, m_mmioBus, m_vcpuConfig));
+        vcpus.push_back(m_hypervisor->createVcpu(id, m_ioRouter, m_vcpuConfig));
 
     std::atomic_bool stopRequested { false };
     auto requestStopAll = [&] {

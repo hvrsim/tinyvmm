@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/Vcpu.h"
+#include "platform/Vcpu.h"
 
 #include <memory>
 #include <string_view>
@@ -8,9 +8,8 @@
 namespace tinyvmm {
 
 struct MemoryRegion;
-class IoBus;
+class GuestIoDispatcher;
 class LegacyInterruptController;
-class MmioBus;
 class MsiController;
 
 // Abstract hardware-acceleration backend. The core Machine depends only on this
@@ -35,7 +34,7 @@ public:
     virtual void createInterruptController() { }
 
     virtual void mapMemory(const MemoryRegion& region) = 0;
-    [[nodiscard]] virtual std::unique_ptr<Vcpu> createVcpu(std::uint32_t id, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config) = 0;
+    [[nodiscard]] virtual std::unique_ptr<Vcpu> createVcpu(std::uint32_t id, GuestIoDispatcher& io, const VcpuConfig& config) = 0;
 };
 
 // Defined by platform/Backend.cpp. Throws std::exception on failure.

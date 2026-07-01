@@ -1,8 +1,8 @@
 #pragma once
 
-#include "core/Hypervisor.h"
-#include "core/LegacyInterruptController.h"
-#include "core/MsiController.h"
+#include "platform/Hypervisor.h"
+#include "platform/LegacyInterruptController.h"
+#include "platform/MsiController.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -28,7 +28,7 @@ public:
     [[nodiscard]] LegacyInterruptController* legacyInterruptController() override { return this; }
     void createInterruptController() override;
     void mapMemory(const MemoryRegion& region) override;
-    [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(std::uint32_t id, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config) override;
+    [[nodiscard]] std::unique_ptr<Vcpu> createVcpu(std::uint32_t id, GuestIoDispatcher& io, const VcpuConfig& config) override;
 
     void signalMsi(std::uint64_t address, std::uint32_t data) override;
     void setIrqLine(std::uint8_t irq, bool asserted) override;

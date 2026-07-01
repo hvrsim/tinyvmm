@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/MemoryRegion.h"
+#include "platform/MemoryRegion.h"
 
 #include <cstddef>
 #include <cstdint>

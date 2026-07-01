@@ -1,8 +1,6 @@
 #include "platform/kvm/KvmHypervisor.h"
 
-#include "core/IoBus.h"
-#include "core/MemoryRegion.h"
-#include "core/MmioBus.h"
+#include "platform/MemoryRegion.h"
 #include "platform/kvm/KvmVcpu.h"
 
 #include <fcntl.h>
@@ -256,7 +254,7 @@ void KvmHypervisor::configureCpuid(int vcpuFd, std::uint32_t vcpuId, std::uint32
         throwErrno("KVM_SET_CPUID2");
 }
 
-std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(std::uint32_t id, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config)
+std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(std::uint32_t id, GuestIoDispatcher& io, const VcpuConfig& config)
 {
     int vcpuFd = ::ioctl(m_vmFd, KVM_CREATE_VCPU, static_cast<unsigned long>(id));
     if (vcpuFd < 0)
@@ -264,7 +262,7 @@ std::unique_ptr<Vcpu> KvmHypervisor::createVcpu(std::uint32_t id, IoBus& ioBus, 
 
     configureCpuid(vcpuFd, id, config.cpuCount);
 
-    return KvmVcpu::create(id, vcpuFd, m_vcpuMmapSize, ioBus, mmioBus, config, this);
+    return KvmVcpu::create(id, vcpuFd, m_vcpuMmapSize, io, config, this);
 }
 
 } // namespace tinyvmm

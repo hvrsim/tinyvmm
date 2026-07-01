@@ -1,11 +1,11 @@
-#include "core/NetworkBackend.h"
-
-#include "core/Logging.h"
+#include "platform/NetworkBackend.h"
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <format>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -215,8 +215,11 @@ std::vector<std::unique_ptr<NetworkBackend>> createTapNetworkBackends(std::strin
         } catch (const std::system_error& error) {
             if (error.code().value() != EINVAL)
                 throw;
-            logWarning("virtio-net: TAP {} is not multiqueue-capable; using a single queue "
-                       "(recreate it with 'multi_queue' for per-core queues)",
+            // Platform stays free of the core logger, so warn directly on stderr
+            // using the same tag the logger would emit.
+            std::cerr << std::format("[tinyvmm:warn] virtio-net: TAP {} is not multiqueue-capable; "
+                                     "using a single queue (recreate it with 'multi_queue' for "
+                                     "per-core queues)\n",
                 interfaceName);
             multiQueue = false;
         }

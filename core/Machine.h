@@ -1,13 +1,14 @@
 #pragma once
 
 #include "core/ConsoleHost.h"
+#include "core/GuestIoRouter.h"
 #include "core/GuestMemory.h"
-#include "core/Hypervisor.h"
 #include "core/IoBus.h"
 #include "core/MappedFile.h"
 #include "core/MmioBus.h"
 #include "core/SerialPort.h"
-#include "core/Vcpu.h"
+#include "platform/Hypervisor.h"
+#include "platform/Vcpu.h"
 
 #include <array>
 #include <cstddef>
@@ -63,6 +64,7 @@ private:
     std::array<bool, X86SerialPortCount> m_serialPorts { DefaultSerialPorts };
     IoBus m_ioBus;
     MmioBus m_mmioBus;
+    GuestIoRouter m_ioRouter { m_ioBus, m_mmioBus };
     ConsoleHost m_consoleHost;
     std::optional<MappedFile> m_firmware;
     std::optional<MappedFile> m_kernel;

@@ -1,7 +1,7 @@
 #include "devices/virtio/VirtioPciDevice.h"
 
-#include "core/MsiController.h"
 #include "devices/virtio/VirtioFeatures.h"
+#include "platform/MsiController.h"
 
 #include <algorithm>
 #include <array>

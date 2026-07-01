@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/Vcpu.h"
+#include "platform/Vcpu.h"
 
 #include <atomic>
 #include <cstddef>
@@ -13,15 +13,14 @@ struct kvm_run;
 
 namespace tinyvmm {
 
-class IoBus;
+class GuestIoDispatcher;
 class KvmHypervisor;
-class MmioBus;
 
 // A KVM-backed virtual CPU. run() executes the guest with KVM_RUN and forwards
-// trapped port I/O to the IoBus until the guest issues a HLT.
+// trapped port I/O and MMIO to the GuestIoDispatcher until the guest issues a HLT.
 class KvmVcpu final : public Vcpu {
 public:
-    [[nodiscard]] static std::unique_ptr<Vcpu> create(std::uint32_t id, int vcpuFd, std::size_t mmapSize, IoBus& ioBus, MmioBus& mmioBus, const VcpuConfig& config, KvmHypervisor* hypervisor = nullptr);
+    [[nodiscard]] static std::unique_ptr<Vcpu> create(std::uint32_t id, int vcpuFd, std::size_t mmapSize, GuestIoDispatcher& io, const VcpuConfig& config, KvmHypervisor* hypervisor = nullptr);
     ~KvmVcpu() override;
 
     KvmVcpu(const KvmVcpu&) = delete;
@@ -31,7 +30,7 @@ public:
     void requestStop() override;
 
 private:
-    KvmVcpu(std::uint32_t id, int vcpuFd, std::size_t mmapSize, ::kvm_run* run, IoBus& ioBus, MmioBus& mmioBus, KvmHypervisor* hypervisor);
+    KvmVcpu(std::uint32_t id, int vcpuFd, std::size_t mmapSize, ::kvm_run* run, GuestIoDispatcher& io, KvmHypervisor* hypervisor);
 
     void resetToRealMode();
     void setupPvh(std::uint64_t entryPoint, std::uint64_t bootInfoAddress);
@@ -45,8 +44,7 @@ private:
     std::uint32_t m_id { 0 };
     std::size_t m_mmapSize { 0 };
     ::kvm_run* m_run { nullptr };
-    IoBus& m_ioBus;
-    MmioBus& m_mmioBus;
+    GuestIoDispatcher& m_io;
     KvmHypervisor* m_hypervisor { nullptr };
     std::atomic_bool m_stopRequested { false };
     std::mutex m_runThreadMutex;
