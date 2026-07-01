@@ -4,6 +4,7 @@
 #include "core/acpi/AcpiPlatform.h"
 #include "core/acpi/AcpiPm.h"
 #include "core/block/BlockPool.h"
+#include "core/net/UserspaceNetwork.h"
 #include "devices/char/Cmos.h"
 #include "devices/char/Uart16550.h"
 #include "devices/debug/DebugExit.h"
@@ -16,6 +17,7 @@
 #include "platform/ConsoleStream.h"
 #include "platform/Logging.h"
 #include "platform/NetworkBackend.h"
+#include "platform/net/TapNetworkBackend.h"
 
 #include <algorithm>
 #include <array>
@@ -30,6 +32,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -67,11 +70,18 @@ struct LoggingConfig {
     LogLevel level { LogLevel::Info };
 };
 
+enum class NetworkMode {
+    Tap, // Variant 2: a Linux multiqueue TAP device.
+    User, // Variant 1: the portable userspace NAT engine.
+};
+
 struct NetworkConfig {
     bool enabled { false };
+    NetworkMode mode { NetworkMode::Tap };
     std::string tapName;
     std::array<std::uint8_t, 6> mac { VirtioNet::DefaultMac };
     bool macAddressPlaceholder { false };
+    std::optional<Ipv4Address> userDns;
 };
 
 struct VmConfig {
@@ -132,6 +142,7 @@ void printUsage(std::string_view program)
     logInfo("  [system]: firmware-path=<PVH firmware>, memory=<MiB>, cpus=<count>");
     logInfo("  [boot]: kernel=<PVH kernel>, initrd=<path>, cmdline=<path-or-raw-text>");
     logInfo("  [serial.N]: enabled=<true|false>, output=<stdio|path>");
+    logInfo("  [net]: mode=<tap|user>, tap-device=<name> (tap mode), mac-address=<xx:..>, dns=<a.b.c.d> (user mode)");
     logInfo("  [logging]: enabled=<true|false>, output=<stdio|path>, level=<info|warn|error>");
     logInfo("  [disk]/[disk.N]: filepath=<raw image or .iso>, read-only=<true|false> (ISO images are always read-only)");
 }
@@ -305,6 +316,24 @@ template <typename T>
     return mac;
 }
 
+[[nodiscard]] Ipv4Address parseIpv4Address(std::string_view value)
+{
+    std::array<std::uint8_t, 4> octets {};
+    std::size_t octetIndex = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i <= value.size(); ++i) {
+        if (i == value.size() || value[i] == '.') {
+            if (octetIndex >= octets.size() || i == start)
+                throw std::invalid_argument("IPv4 address must use a.b.c.d format");
+            octets[octetIndex++] = parseUnsigned<std::uint8_t>(value.substr(start, i - start), "IPv4 octet");
+            start = i + 1;
+        }
+    }
+    if (octetIndex != octets.size())
+        throw std::invalid_argument("IPv4 address must use a.b.c.d format");
+    return Ipv4Address::fromOctets(octets[0], octets[1], octets[2], octets[3]);
+}
+
 [[nodiscard]] std::size_t parseSectionIndex(std::string_view sectionName, std::string_view prefix)
 {
     if (!sectionName.starts_with(prefix))
@@ -357,14 +386,30 @@ void parseBootSection(ConfigParseState& state, const IniFile::Section& section, 
 
 void parseNetworkSection(ConfigParseState& state, const IniFile::Section& section)
 {
-    validateSectionKeys(section, { "tap-device", "mac-address" });
+    validateSectionKeys(section, { "mode", "tap-device", "mac-address", "dns" });
 
     NetworkConfig network;
     network.enabled = true;
-    if (const IniFile::Entry* entry = findEntry(section, "tap-device")) {
-        network.tapName = entry->value;
+
+    const IniFile::Entry* tapEntry = findEntry(section, "tap-device");
+    if (tapEntry) {
+        network.tapName = tapEntry->value;
         if (network.tapName.empty())
             throw std::invalid_argument("net.tap-device must not be empty");
+    }
+
+    if (const IniFile::Entry* entry = findEntry(section, "mode")) {
+        const std::string mode = toLower(entry->value);
+        if (mode == "tap")
+            network.mode = NetworkMode::Tap;
+        else if (mode == "user" || mode == "nat" || mode == "emulated")
+            network.mode = NetworkMode::User;
+        else
+            throw std::invalid_argument("net.mode must be 'tap' or 'user'");
+    } else {
+        // Default to the userspace engine when no TAP is named, so the guest gets
+        // networking with no host setup; otherwise keep the TAP behaviour.
+        network.mode = tapEntry ? NetworkMode::Tap : NetworkMode::User;
     }
 
     if (const IniFile::Entry* entry = findEntry(section, "mac-address")) {
@@ -374,8 +419,11 @@ void parseNetworkSection(ConfigParseState& state, const IniFile::Section& sectio
             network.mac = parseMacAddress(entry->value);
     }
 
-    if (network.tapName.empty())
-        throw std::invalid_argument("[net] requires tap-device");
+    if (const IniFile::Entry* entry = findEntry(section, "dns"); entry && !entry->value.empty())
+        network.userDns = parseIpv4Address(entry->value);
+
+    if (network.mode == NetworkMode::Tap && network.tapName.empty())
+        throw std::invalid_argument("[net] mode=tap requires tap-device");
     state.config.network = network;
 }
 
@@ -746,11 +794,19 @@ int runVirtualMachine(VmConfig config)
 
     std::unique_ptr<VirtioNet> net;
     if (config.network.enabled) {
-        // Request one virtqueue pair and TAP queue per guest CPU (capped); the
-        // backend may return fewer queues if the TAP is not multiqueue-capable.
+        // Request one virtqueue pair and backend queue per guest CPU (capped); a
+        // multiqueue TAP may return fewer queues if it is not multiqueue-capable.
         const auto desiredPairs = static_cast<std::uint16_t>(
             std::min<std::uint32_t>(std::max<std::uint32_t>(config.machine.cpuCount, 1), VirtioNet::MaxQueuePairs));
-        auto backends = createNetworkBackends(config.network.tapName, desiredPairs);
+        std::vector<std::unique_ptr<NetworkBackend>> backends;
+        if (config.network.mode == NetworkMode::Tap) {
+            backends = createTapNetworkBackends(config.network.tapName, desiredPairs);
+        } else {
+            UserspaceNetworkConfig userConfig;
+            if (config.network.userDns)
+                userConfig.dnsServer = *config.network.userDns;
+            backends = createUserspaceNetworkBackends(userConfig, desiredPairs);
+        }
         const auto netQueuePairs = static_cast<std::uint16_t>(backends.size());
         net = std::make_unique<VirtioNet>(
             std::move(backends), netQueuePairs, machine.guestRam(), machine.msiController(), config.network.mac);
