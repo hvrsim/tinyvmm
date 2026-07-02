@@ -20,11 +20,14 @@ deliberately minimal, chipset-free substrate:
   serviced in parallel) feeding a **multithreaded block storage layer**
   (`core/block`): disk transfers are dispatched to a thread pool and run off the
   vCPU threads, across all cores at once, straight in and out of guest memory.
+  The platform block seam selects Linux **io_uring** or Windows **IO Ring** when
+  available, falling back to positioned file I/O otherwise.
 - Two interchangeable **virtio-net** backends behind one seam on Linux: a
-  high-performance **multiqueue TAP** device (zero-copy to the kernel) and a
-  portable **userspace NAT engine** (`core/net`) that reverse-engineers the
-  guest's frames onto ordinary host sockets, so the guest reaches the network
-  with no host configuration. Windows currently supports the userspace NAT mode.
+  high-performance **multiqueue TAP** device (zero-copy to the kernel, with
+  io_uring-backed packet I/O when available) and a portable **userspace NAT
+  engine** (`core/net`) that reverse-engineers the guest's frames onto ordinary
+  host sockets, so the guest reaches the network with no host configuration.
+  Windows currently supports the userspace NAT mode.
 
 End to end, it boots a stock Linux PVH kernel that enumerates the virtio-scsi
 HBA, attaches the SCSI disk, and mounts its root filesystem over the serial

@@ -1,14 +1,21 @@
 #include "platform/net/TapNetworkBackend.h"
 
 #include "platform/Logging.h"
+#include "platform/linux/IoUring.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -29,6 +36,27 @@ namespace {
     [[noreturn]] void throwErrno(const char* what)
     {
         throw std::system_error(errno, std::generic_category(), what);
+    }
+
+    [[noreturn]] void throwError(int error, const char* what)
+    {
+        throw std::system_error(error, std::generic_category(), what);
+    }
+
+    [[nodiscard]] bool isReadTransient(int error)
+    {
+        return error == EAGAIN || error == EWOULDBLOCK || error == EIO || error == ENETDOWN || error == ENXIO;
+    }
+
+    [[nodiscard]] bool isWriteDrop(int error)
+    {
+        return error == EAGAIN || error == EWOULDBLOCK || error == EINVAL || error == EMSGSIZE
+            || error == ENOBUFS || error == EIO || error == ENETDOWN || error == ENXIO;
+    }
+
+    [[nodiscard]] bool isIoUringUnsupported(int error)
+    {
+        return error == ENOSYS || error == EOPNOTSUPP || error == EBADF;
     }
 
     // Opens one TAP queue on /dev/net/tun and configures the vnet header and
@@ -83,6 +111,10 @@ namespace {
 
         ~TapNetworkBackend() override
         {
+            {
+                std::lock_guard lock(m_ringMutex);
+                m_rings.clear();
+            }
             if (m_fd >= 0)
                 ::close(m_fd);
         }
@@ -118,13 +150,19 @@ namespace {
 
         std::size_t read(std::span<std::uint8_t> packet) override
         {
+            if (packet.empty())
+                return 0;
+            std::array<iovec, 1> iov { iovec { packet.data(), packet.size() } };
+            if (const std::optional<std::size_t> moved = readWithIoUring(iov))
+                return *moved;
+
             ssize_t result = 0;
             do {
                 result = ::read(m_fd, packet.data(), packet.size());
             } while (result < 0 && errno == EINTR);
 
             if (result < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EIO || errno == ENETDOWN || errno == ENXIO)
+                if (isReadTransient(errno))
                     return 0;
                 throwErrno("read(TAP)");
             }
@@ -133,14 +171,19 @@ namespace {
 
         bool write(std::span<const std::uint8_t> packet) override
         {
+            if (packet.empty())
+                return true;
+            std::array<iovec, 1> iov { iovec { const_cast<std::uint8_t*>(packet.data()), packet.size() } };
+            if (const std::optional<bool> ok = writeWithIoUring(iov, packet.size()))
+                return *ok;
+
             ssize_t result = 0;
             do {
                 result = ::write(m_fd, packet.data(), packet.size());
             } while (result < 0 && errno == EINTR);
 
             if (result < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINVAL || errno == EMSGSIZE
-                    || errno == ENOBUFS || errno == EIO || errno == ENETDOWN || errno == ENXIO)
+                if (isWriteDrop(errno))
                     return false;
                 throwErrno("write(TAP)");
             }
@@ -150,13 +193,18 @@ namespace {
         std::size_t readv(std::span<const NetSegment> segments) override
         {
             const int count = buildIovecs(segments);
+            if (count == 0)
+                return 0;
+            if (const std::optional<std::size_t> moved = readWithIoUring({ iovecStorage(), static_cast<std::size_t>(count) }))
+                return *moved;
+
             ssize_t result = 0;
             do {
                 result = ::readv(m_fd, iovecStorage(), count);
             } while (result < 0 && errno == EINTR);
 
             if (result < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EIO || errno == ENETDOWN || errno == ENXIO)
+                if (isReadTransient(errno))
                     return 0;
                 throwErrno("readv(TAP)");
             }
@@ -166,17 +214,24 @@ namespace {
         bool writev(std::span<const NetSegment> segments) override
         {
             std::size_t total = 0;
-            for (const NetSegment& segment : segments)
+            for (const NetSegment& segment : segments) {
+                if (segment.size > std::numeric_limits<std::size_t>::max() - total)
+                    return false;
                 total += segment.size;
+            }
             const int count = buildIovecs(segments);
+            if (count == 0)
+                return total == 0;
+            if (const std::optional<bool> ok = writeWithIoUring({ iovecStorage(), static_cast<std::size_t>(count) }, total))
+                return *ok;
+
             ssize_t result = 0;
             do {
                 result = ::writev(m_fd, iovecStorage(), count);
             } while (result < 0 && errno == EINTR);
 
             if (result < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINVAL || errno == EMSGSIZE
-                    || errno == ENOBUFS || errno == EIO || errno == ENETDOWN || errno == ENXIO)
+                if (isWriteDrop(errno))
                     return false;
                 throwErrno("writev(TAP)");
             }
@@ -203,10 +258,76 @@ namespace {
             return static_cast<int>(count);
         }
 
+        [[nodiscard]] std::shared_ptr<IoUring> ringForThread()
+        {
+            static thread_local std::unordered_map<const TapNetworkBackend*, std::weak_ptr<IoUring>> rings;
+
+            auto& weakRing = rings[this];
+            if (auto ring = weakRing.lock())
+                return ring;
+
+            auto ring = std::make_shared<IoUring>(m_fd);
+            {
+                std::lock_guard lock(m_ringMutex);
+                m_rings.push_back(ring);
+            }
+            weakRing = ring;
+            return ring;
+        }
+
+        [[nodiscard]] std::optional<std::size_t> readWithIoUring(std::span<const iovec> buffers)
+        {
+            if (!m_useIoUring.load(std::memory_order_acquire))
+                return std::nullopt;
+            try {
+                const int result = ringForThread()->readv(0, buffers);
+                if (result >= 0)
+                    return static_cast<std::size_t>(result);
+
+                const int error = -result;
+                if (isReadTransient(error))
+                    return 0;
+                if (isIoUringUnsupported(error)) {
+                    m_useIoUring.store(false, std::memory_order_release);
+                    return std::nullopt;
+                }
+                throwError(error, "io_uring readv(TAP)");
+            } catch (const std::runtime_error&) {
+                m_useIoUring.store(false, std::memory_order_release);
+                return std::nullopt;
+            }
+        }
+
+        [[nodiscard]] std::optional<bool> writeWithIoUring(std::span<const iovec> buffers, std::size_t total)
+        {
+            if (!m_useIoUring.load(std::memory_order_acquire))
+                return std::nullopt;
+            try {
+                const int result = ringForThread()->writev(0, buffers);
+                if (result >= 0)
+                    return static_cast<std::size_t>(result) == total;
+
+                const int error = -result;
+                if (isWriteDrop(error))
+                    return false;
+                if (isIoUringUnsupported(error)) {
+                    m_useIoUring.store(false, std::memory_order_release);
+                    return std::nullopt;
+                }
+                throwError(error, "io_uring writev(TAP)");
+            } catch (const std::runtime_error&) {
+                m_useIoUring.store(false, std::memory_order_release);
+                return std::nullopt;
+            }
+        }
+
         static constexpr std::size_t IovecCapacity = 1024; // <= IOV_MAX.
 
         std::string m_name;
         int m_fd { -1 };
+        std::atomic_bool m_useIoUring { IoUring::available() };
+        std::mutex m_ringMutex;
+        std::vector<std::shared_ptr<IoUring>> m_rings;
     };
 
 } // namespace

@@ -12,9 +12,11 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ConsoleHost.cpp
         ConsoleStream.cpp
         GuestMemory.cpp
+        linux/IoUring.cpp
         net/TapNetworkBackend.cpp
         net/HostSocket.cpp
-        block/FileBlockDevice.cpp)
+        block/FileBlockDevice.cpp
+        block/IoUringBlockDevice.cpp)
     # The KVM backend's guest bring-up (register/reset state, CPUID, interrupt
     # controller) is CPU-architecture specific.
     if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
@@ -41,6 +43,7 @@ elseif (WIN32)
         win/ConsoleStream.cpp
         win/GuestMemory.cpp
         win/FileBlockDevice.cpp
+        win/IoRingBlockDevice.cpp
         win/HostSocket.cpp
         win/TapNetworkBackend.cpp)
     target_link_libraries(tinyvmm PRIVATE WinHvPlatform WinHvEmulation ws2_32)

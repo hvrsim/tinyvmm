@@ -1,9 +1,8 @@
 #include "platform/block/FileBlockDevice.h"
 
-#include "platform/BlockBackend.h"
 #include "platform/Logging.h"
 
-#include <memory>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -118,8 +117,11 @@ FileBlockDevice::~FileBlockDevice()
 bool FileBlockDevice::withinCapacity(std::uint64_t offset, std::span<const BlockSegment> segments) const
 {
     std::uint64_t total = 0;
-    for (const BlockSegment& segment : segments)
+    for (const BlockSegment& segment : segments) {
+        if (segment.size > std::numeric_limits<std::uint64_t>::max() - total)
+            return false;
         total += segment.size;
+    }
     return offset <= m_capacityBytes && total <= m_capacityBytes - offset;
 }
 
@@ -142,14 +144,6 @@ bool FileBlockDevice::flush()
     if (m_readOnly)
         return true;
     return ::fdatasync(m_fd) == 0;
-}
-
-// Backend factory (declared in platform/BlockBackend.h). Positioned file I/O is
-// the only backend today; a Linux io_uring or Windows IO Ring backend would be
-// selected here by host capability without touching callers.
-std::unique_ptr<BlockDevice> createBlockDevice(std::string_view path, bool readOnly, std::uint32_t logicalBlockSize)
-{
-    return std::make_unique<FileBlockDevice>(path, readOnly, logicalBlockSize);
 }
 
 } // namespace tinyvmm

@@ -1,6 +1,5 @@
 #include "platform/block/FileBlockDevice.h"
 
-#include "platform/BlockBackend.h"
 #include "platform/Logging.h"
 
 #include <algorithm>
@@ -125,8 +124,11 @@ FileBlockDevice::~FileBlockDevice()
 bool FileBlockDevice::withinCapacity(std::uint64_t offset, std::span<const BlockSegment> segments) const
 {
     std::uint64_t total = 0;
-    for (const BlockSegment& segment : segments)
+    for (const BlockSegment& segment : segments) {
+        if (segment.size > std::numeric_limits<std::uint64_t>::max() - total)
+            return false;
         total += segment.size;
+    }
     return offset <= m_capacityBytes && total <= m_capacityBytes - offset;
 }
 
@@ -149,11 +151,6 @@ bool FileBlockDevice::flush()
     if (m_readOnly)
         return true;
     return ::FlushFileBuffers(static_cast<HANDLE>(m_handle)) != 0;
-}
-
-std::unique_ptr<BlockDevice> createBlockDevice(std::string_view path, bool readOnly, std::uint32_t logicalBlockSize)
-{
-    return std::make_unique<FileBlockDevice>(path, readOnly, logicalBlockSize);
 }
 
 } // namespace tinyvmm
