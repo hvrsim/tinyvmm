@@ -11,6 +11,8 @@ namespace tinyvmm {
 namespace {
 
     constexpr std::uint16_t ModernDeviceIdBase = 0x1040;
+    constexpr std::uint32_t NotifyCapabilityOffset = 0x1000;
+    constexpr std::uint32_t NotifyCapabilityMultiplier = 4;
 
     constexpr std::uint64_t DeviceFeatureSelect = 0x00;
     constexpr std::uint64_t DeviceFeature = 0x04;
@@ -80,20 +82,22 @@ namespace {
     std::array<std::uint8_t, 20> virtioNotifyCap(std::uint8_t barIndex)
     {
         std::array<std::uint8_t, 20> capability {};
-        auto base = virtioPciCap(2, barIndex, 0x1000, 0x1000);
+        auto base = virtioPciCap(2, barIndex, NotifyCapabilityOffset, 0x1000);
         std::copy(base.begin(), base.end(), capability.begin());
         capability[2] = static_cast<std::uint8_t>(capability.size());
-        putLe32(capability, 16, 0); // notify_off_multiplier, one doorbell slot per queue.
+        putLe32(capability, 16, NotifyCapabilityMultiplier);
         return capability;
     }
 
 } // namespace
 
-VirtioPciDevice::VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<std::uint8_t> guestRam, MsiController* msi)
+VirtioPciDevice::VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<std::uint8_t> guestRam,
+    MsiController* msi, EventController* events)
     : m_guestRam(guestRam)
     , m_configSpace(PciVendorId, static_cast<std::uint16_t>(ModernDeviceIdBase + config.virtioDeviceId))
     , m_msi(msi)
     , m_deviceFeatures(config.deviceFeatures | VirtioFeature::ModernRing)
+    , m_events(events)
 {
     m_configSpace.setRevisionId(1);
     m_configSpace.setClass(config.classCode, config.subclass, config.programmingInterface);
@@ -156,6 +160,8 @@ void VirtioPciDevice::setBarBase(std::uint8_t index, std::uint64_t base)
 {
     std::lock_guard lock(m_transportMutex);
     m_configSpace.setBarBase(index, base);
+    if (index == ModernBarIndex)
+        m_modernBarBase = m_configSpace.bar(ModernBarIndex).base;
 }
 
 bool VirtioPciDevice::ioSpaceEnabled() const
@@ -211,7 +217,12 @@ void VirtioPciDevice::mmioWrite(std::uint64_t offset, std::uint8_t size, std::ui
         // next_wrap) into the notification; the low 16 bits are always the
         // virtqueue index. Processing happens off the transport lock so different
         // queues are serviced in parallel.
-        kickQueue(static_cast<std::uint16_t>(value & 0xffff));
+        const std::uint64_t notifySlot = offset - NotifyOffset;
+        const bool slotAligned = (notifySlot % NotifyMultiplier) == 0;
+        const std::uint16_t queueIndex = slotAligned && notifySlot / NotifyMultiplier < m_queues.size()
+            ? static_cast<std::uint16_t>(notifySlot / NotifyMultiplier)
+            : static_cast<std::uint16_t>(value & 0xffff);
+        kickQueue(queueIndex);
         return;
     }
 
@@ -229,6 +240,9 @@ void VirtioPciDevice::kickQueue(std::uint16_t queueIndex)
 {
     if (queueIndex >= m_queues.size())
         return;
+    beforeQueueKick(queueIndex);
+    if (queueKickOffloaded(queueIndex))
+        return;
     std::lock_guard queueLock(*m_queueLocks[queueIndex]);
     processQueue(queueIndex, m_queues[queueIndex]);
 }
@@ -243,6 +257,20 @@ void VirtioPciDevice::resetDevice()
 
 void VirtioPciDevice::resetQueue(std::uint16_t)
 {
+}
+
+void VirtioPciDevice::beforeQueueKick(std::uint16_t)
+{
+}
+
+bool VirtioPciDevice::queueKickOffloaded(std::uint16_t) const
+{
+    return false;
+}
+
+std::uint64_t VirtioPciDevice::queueNotifyAddress(std::uint16_t queueIndex) const
+{
+    return m_modernBarBase + NotifyOffset + static_cast<std::uint64_t>(queueIndex) * NotifyMultiplier;
 }
 
 std::unique_lock<std::mutex> VirtioPciDevice::lockSelectedQueue() const
@@ -299,7 +327,7 @@ std::uint64_t VirtioPciDevice::commonRead(std::uint64_t offset, std::uint8_t siz
     case QueueEnable:
         return queue && queue->enabled() ? 1 : 0;
     case QueueNotifyOff:
-        return queue ? queue->notifyOffset() : 0;
+        return queue ? m_queueSelect : 0;
     case QueueReset:
         // Reset completes synchronously, so the queue is never seen "resetting".
         return 0;
@@ -600,6 +628,25 @@ void VirtioPciDevice::deliverPending(std::uint16_t vector)
         m_msixPba[byte] &= static_cast<std::uint8_t>(~bit);
         deliverInterrupt(vector);
     }
+}
+
+std::optional<VirtioPciDevice::MsiMessage> VirtioPciDevice::queueMsiMessage(std::uint16_t queueIndex) const
+{
+    std::lock_guard irq(m_irqMutex);
+    if (!m_msi || !m_msixEnabled.load(std::memory_order_acquire))
+        return std::nullopt;
+    if (queueIndex >= m_queueVectors.size())
+        return std::nullopt;
+
+    const std::uint16_t vector = m_queueVectors[queueIndex];
+    if (vector == NoMsixVector || vector >= m_msixTableSize)
+        return std::nullopt;
+    if (m_msixFunctionMasked.load(std::memory_order_acquire) || msixVectorMasked(vector))
+        return std::nullopt;
+
+    const std::uint64_t address = msixEntryDword(vector, 0)
+        | (static_cast<std::uint64_t>(msixEntryDword(vector, 1)) << 32);
+    return MsiMessage { address, msixEntryDword(vector, 2) };
 }
 
 } // namespace tinyvmm

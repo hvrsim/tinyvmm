@@ -1,16 +1,22 @@
 #include "platform/kvm/KvmHypervisor.h"
 
+#include "platform/Logging.h"
 #include "platform/MemoryRegion.h"
 #include "platform/kvm/KvmVcpu.h"
+#include "platform/linux/IoUring.h"
 
 #include <fcntl.h>
 #include <linux/kvm.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstring>
+#include <functional>
+#include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <vector>
@@ -29,6 +35,67 @@ namespace {
     {
         throw std::system_error(errno, std::generic_category(), what);
     }
+
+    [[nodiscard]] int eventFd(const EventNotifier& notifier)
+    {
+        const std::intptr_t handle = notifier.nativeHandle();
+        if (handle < 0 || handle > std::numeric_limits<int>::max())
+            return -1;
+        return static_cast<int>(handle);
+    }
+
+    class KvmEventNotifier final : public EventNotifier {
+    public:
+        KvmEventNotifier()
+        {
+            m_fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+            if (m_fd < 0)
+                throwErrno("eventfd");
+        }
+
+        ~KvmEventNotifier() override
+        {
+            if (m_fd >= 0)
+                ::close(m_fd);
+        }
+
+        [[nodiscard]] std::intptr_t nativeHandle() const override { return m_fd; }
+
+        bool signal() override
+        {
+            const std::uint64_t value = 1;
+            ssize_t result = 0;
+            do {
+                result = ::write(m_fd, &value, sizeof(value));
+            } while (result < 0 && errno == EINTR);
+            return result == sizeof(value) || (result < 0 && errno == EAGAIN);
+        }
+
+    private:
+        int m_fd { -1 };
+    };
+
+    class FunctionEventRegistration final : public EventRegistration {
+    public:
+        explicit FunctionEventRegistration(std::function<void()> unregister)
+            : m_unregister(std::move(unregister))
+        {
+        }
+
+        ~FunctionEventRegistration() override
+        {
+            if (m_unregister)
+                m_unregister();
+        }
+
+        void dismiss() override
+        {
+            m_unregister = {};
+        }
+
+    private:
+        std::function<void()> m_unregister;
+    };
 
 } // namespace
 
@@ -90,6 +157,15 @@ KvmHypervisor::KvmHypervisor(int kvmFd, int vmFd, std::size_t vcpuMmapSize)
     , m_vmFd(vmFd)
     , m_vcpuMmapSize(vcpuMmapSize)
 {
+    m_irqfdSupported = ::ioctl(m_kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_IRQFD) > 0
+        && ::ioctl(m_kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_IRQ_ROUTING) > 0;
+    m_ioeventfdSupported = ::ioctl(m_kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_IOEVENTFD) > 0;
+    m_ioeventfdAnyLength = ::ioctl(m_kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_IOEVENTFD_ANY_LENGTH) > 0
+        || ::ioctl(m_kvmFd, KVM_CHECK_EXTENSION, KVM_CAP_IOEVENTFD_NO_LENGTH) > 0;
+    logInfo("platform/linux: accelerators io_uring={} ioeventfd={} irqfd={}",
+        IoUring::available() ? "enabled" : "unavailable",
+        m_ioeventfdSupported ? "enabled" : "unavailable",
+        m_irqfdSupported ? "enabled" : "unavailable");
 }
 
 KvmHypervisor::~KvmHypervisor()
@@ -168,6 +244,169 @@ void KvmHypervisor::setIrqLine(std::uint8_t irq, bool asserted)
 
     if (asserted)
         notifyInterrupt();
+}
+
+std::unique_ptr<EventNotifier> KvmHypervisor::createEventNotifier()
+{
+    return std::make_unique<KvmEventNotifier>();
+}
+
+std::unique_ptr<EventRegistration> KvmHypervisor::registerMmioEvent(std::uint64_t address, std::uint32_t length, EventNotifier& notifier)
+{
+    if (!m_ioeventfdSupported)
+        return nullptr;
+    const int fd = eventFd(notifier);
+    if (fd < 0)
+        return nullptr;
+
+    const std::uint32_t eventLength = m_ioeventfdAnyLength ? 0 : length;
+    if (eventLength == 0 && !m_ioeventfdAnyLength)
+        return nullptr;
+
+    kvm_ioeventfd event {
+        .datamatch = 0,
+        .addr = address,
+        .len = eventLength,
+        .fd = fd,
+        .flags = 0,
+        .pad = {},
+    };
+
+    {
+        std::lock_guard lock(m_vmIoctlMutex);
+        if (::ioctl(m_vmFd, KVM_IOEVENTFD, &event) < 0)
+            return nullptr;
+    }
+
+    return std::make_unique<FunctionEventRegistration>(
+        [this, address, eventLength, fd] { unregisterMmioEvent(address, eventLength, fd); });
+}
+
+std::unique_ptr<EventRegistration> KvmHypervisor::registerMsiEvent(EventNotifier& notifier, std::uint64_t address, std::uint32_t data)
+{
+    if (!m_irqfdSupported)
+        return nullptr;
+    const int fd = eventFd(notifier);
+    if (fd < 0)
+        return nullptr;
+
+    const std::uint32_t gsi = addMsiRoute(address, data);
+    kvm_irqfd irqfd {
+        .fd = static_cast<std::uint32_t>(fd),
+        .gsi = gsi,
+        .flags = 0,
+        .resamplefd = 0,
+        .pad = {},
+    };
+
+    {
+        std::lock_guard lock(m_vmIoctlMutex);
+        if (::ioctl(m_vmFd, KVM_IRQFD, &irqfd) < 0) {
+            removeMsiRoute(gsi);
+            return nullptr;
+        }
+    }
+
+    return std::make_unique<FunctionEventRegistration>(
+        [this, gsi, fd] { unregisterMsiEvent(gsi, fd); });
+}
+
+void KvmHypervisor::unregisterMmioEvent(std::uint64_t address, std::uint32_t length, int fd)
+{
+    kvm_ioeventfd event {
+        .datamatch = 0,
+        .addr = address,
+        .len = length,
+        .fd = fd,
+        .flags = KVM_IOEVENTFD_FLAG_DEASSIGN,
+        .pad = {},
+    };
+
+    std::lock_guard lock(m_vmIoctlMutex);
+    static_cast<void>(::ioctl(m_vmFd, KVM_IOEVENTFD, &event));
+}
+
+void KvmHypervisor::unregisterMsiEvent(std::uint32_t gsi, int fd)
+{
+    kvm_irqfd irqfd {
+        .fd = static_cast<std::uint32_t>(fd),
+        .gsi = gsi,
+        .flags = KVM_IRQFD_FLAG_DEASSIGN,
+        .resamplefd = 0,
+        .pad = {},
+    };
+
+    {
+        std::lock_guard lock(m_vmIoctlMutex);
+        static_cast<void>(::ioctl(m_vmFd, KVM_IRQFD, &irqfd));
+    }
+    removeMsiRoute(gsi);
+}
+
+std::uint32_t KvmHypervisor::addMsiRoute(std::uint64_t address, std::uint32_t data)
+{
+    std::lock_guard lock(m_irqRouteMutex);
+    const std::uint32_t gsi = m_nextMsiGsi++;
+    kvm_irq_routing_entry route {};
+    route.gsi = gsi;
+    route.type = KVM_IRQ_ROUTING_MSI;
+    route.flags = 0;
+    route.u.msi.address_lo = static_cast<std::uint32_t>(address);
+    route.u.msi.address_hi = static_cast<std::uint32_t>(address >> 32);
+    route.u.msi.data = data;
+    route.u.msi.devid = 0;
+    m_msiRoutes.push_back(route);
+    if (!applyIrqRoutesLocked()) {
+        m_msiRoutes.pop_back();
+        throw std::runtime_error("KVM_SET_GSI_ROUTING");
+    }
+    return gsi;
+}
+
+void KvmHypervisor::removeMsiRoute(std::uint32_t gsi)
+{
+    std::lock_guard lock(m_irqRouteMutex);
+    const auto end = std::remove_if(m_msiRoutes.begin(), m_msiRoutes.end(),
+        [gsi](const kvm_irq_routing_entry& route) { return route.gsi == gsi; });
+    if (end == m_msiRoutes.end())
+        return;
+    m_msiRoutes.erase(end, m_msiRoutes.end());
+    static_cast<void>(applyIrqRoutesLocked());
+}
+
+bool KvmHypervisor::applyIrqRoutesLocked()
+{
+    std::vector<kvm_irq_routing_entry> routes;
+    routes.reserve(40 + m_msiRoutes.size());
+
+    const auto addIrqchip = [&routes](std::uint32_t gsi, std::uint32_t irqchip, std::uint32_t pin) {
+        kvm_irq_routing_entry route {};
+        route.gsi = gsi;
+        route.type = KVM_IRQ_ROUTING_IRQCHIP;
+        route.u.irqchip.irqchip = irqchip;
+        route.u.irqchip.pin = pin;
+        routes.push_back(route);
+    };
+
+    for (std::uint32_t gsi = 0; gsi < 16; ++gsi) {
+        addIrqchip(gsi, gsi < 8 ? KVM_IRQCHIP_PIC_MASTER : KVM_IRQCHIP_PIC_SLAVE, gsi < 8 ? gsi : gsi - 8);
+        addIrqchip(gsi, KVM_IRQCHIP_IOAPIC, gsi);
+    }
+    for (std::uint32_t gsi = 16; gsi < 24; ++gsi)
+        addIrqchip(gsi, KVM_IRQCHIP_IOAPIC, gsi);
+
+    routes.insert(routes.end(), m_msiRoutes.begin(), m_msiRoutes.end());
+
+    const std::size_t bytes = sizeof(kvm_irq_routing)
+        + routes.size() * sizeof(kvm_irq_routing_entry);
+    std::vector<std::uint8_t> storage(bytes);
+    auto* routing = reinterpret_cast<kvm_irq_routing*>(storage.data());
+    routing->nr = static_cast<std::uint32_t>(routes.size());
+    routing->flags = 0;
+    std::memcpy(routing->entries, routes.data(), routes.size() * sizeof(kvm_irq_routing_entry));
+
+    std::lock_guard vmLock(m_vmIoctlMutex);
+    return ::ioctl(m_vmFd, KVM_SET_GSI_ROUTING, routing) == 0;
 }
 
 void KvmHypervisor::waitForInterrupt()

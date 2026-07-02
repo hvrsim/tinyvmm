@@ -26,6 +26,12 @@ namespace {
 
     constexpr std::uint8_t I8042ResetCommand = 0xfe; // Pulse the CPU reset line.
     constexpr std::uint64_t AcpiPmTimerFrequency = 3'579'545;
+    constexpr std::uint16_t LegacyAcpiPmSleepEnable = 1u << 13;
+
+    [[nodiscard]] bool writeTouchesPort(std::uint16_t port, std::uint8_t size, std::uint16_t target)
+    {
+        return port <= target && target < port + size;
+    }
 
 } // namespace
 
@@ -83,6 +89,21 @@ std::uint32_t IsaDevice::ioRead(std::uint16_t port, std::uint8_t size)
 
 void IsaDevice::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t value)
 {
+    if (writeTouchesPort(port, size, AcpiPmSleepControlPort)) {
+        const auto offset = static_cast<std::uint8_t>(AcpiPmSleepControlPort - port);
+        const auto sleepControl = static_cast<std::uint16_t>(value >> (offset * 8));
+        if ((sleepControl & AcpiPmSleepEnable) != 0 || (sleepControl & LegacyAcpiPmSleepEnable) != 0)
+            throw GuestExitRequested { 0 };
+        return;
+    }
+    if (writeTouchesPort(port, size, AcpiPmSleepControlPort + 1)) {
+        const auto offset = static_cast<std::uint8_t>(AcpiPmSleepControlPort + 1 - port);
+        const auto sleepControlHigh = static_cast<std::uint8_t>(value >> (offset * 8));
+        if ((sleepControlHigh & (LegacyAcpiPmSleepEnable >> 8)) != 0)
+            throw GuestExitRequested { 0 };
+        return;
+    }
+
     switch (port) {
     case RtcIndexPort: {
         std::lock_guard lock(m_rtcMutex);
@@ -106,11 +127,6 @@ void IsaDevice::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t val
         return;
     case DebugExitPort:
         throw GuestExitRequested { value };
-    case AcpiPmSleepControlPort:
-        // Entering an ACPI sleep state (S5 soft-off carries SLP_EN) powers off.
-        if (value & AcpiPmSleepEnable)
-            throw GuestExitRequested { 0 };
-        return;
     case AcpiPmResetPort:
         if ((value & 0xff) == AcpiPmResetValue)
             throw GuestExitRequested { 0 };

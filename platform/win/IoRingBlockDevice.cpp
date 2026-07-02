@@ -458,8 +458,11 @@ namespace {
 std::unique_ptr<BlockDevice> createBlockDevice(std::string_view path, bool readOnly, std::uint32_t logicalBlockSize)
 {
 #if TINYVMM_HAS_IO_RING
-    if (auto device = IoRingBlockDevice::create(path, readOnly, logicalBlockSize))
+    if (auto device = IoRingBlockDevice::create(path, readOnly, logicalBlockSize)) {
+        static std::once_flag logOnce;
+        std::call_once(logOnce, [] { logInfo("platform/windows: accelerator io_ring=enabled"); });
         return device;
+    }
     logInfo("block: IO Ring unavailable; using overlapped file I/O");
 #endif
     return std::make_unique<FileBlockDevice>(path, readOnly, logicalBlockSize);

@@ -130,6 +130,18 @@ int IoUring::fsyncData()
     return submitAndWait();
 }
 
+void IoUring::cancel()
+{
+    if (m_ringFd < 0 || m_fd < 0)
+        return;
+
+    io_uring_sync_cancel_reg cancel {};
+    cancel.fd = m_fd;
+    cancel.flags = IORING_ASYNC_CANCEL_FD | (m_fixedFile ? IORING_ASYNC_CANCEL_FD_FIXED : 0u);
+    cancel.timeout.tv_nsec = 1'000'000;
+    static_cast<void>(ioUringRegister(m_ringFd, IORING_REGISTER_SYNC_CANCEL, &cancel, 1));
+}
+
 void IoUring::cleanup()
 {
     if (m_fixedFile && m_ringFd >= 0)

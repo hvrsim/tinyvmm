@@ -23,6 +23,7 @@
 #include <linux/if.h>
 #include <linux/if_tun.h>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -45,12 +46,13 @@ namespace {
 
     [[nodiscard]] bool isReadTransient(int error)
     {
-        return error == EAGAIN || error == EWOULDBLOCK || error == EIO || error == ENETDOWN || error == ENXIO;
+        return error == EAGAIN || error == EWOULDBLOCK || error == EBADF || error == ECANCELED
+            || error == EIO || error == ENETDOWN || error == ENXIO;
     }
 
     [[nodiscard]] bool isWriteDrop(int error)
     {
-        return error == EAGAIN || error == EWOULDBLOCK || error == EINVAL || error == EMSGSIZE
+        return error == EAGAIN || error == EWOULDBLOCK || error == EBADF || error == EINVAL || error == EMSGSIZE
             || error == ENOBUFS || error == EIO || error == ENETDOWN || error == ENXIO;
     }
 
@@ -107,6 +109,7 @@ namespace {
             : m_name(std::move(name))
             , m_fd(fd)
         {
+            m_wakeFd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
         }
 
         ~TapNetworkBackend() override
@@ -115,8 +118,9 @@ namespace {
                 std::lock_guard lock(m_ringMutex);
                 m_rings.clear();
             }
-            if (m_fd >= 0)
-                ::close(m_fd);
+            shutdown();
+            if (m_wakeFd >= 0)
+                ::close(m_wakeFd);
         }
 
         [[nodiscard]] std::string_view name() const override { return m_name; }
@@ -128,19 +132,31 @@ namespace {
 
         void waitReadable(int timeoutMilliseconds) override
         {
-            pollfd descriptor {
-                .fd = m_fd,
-                .events = POLLIN,
-                .revents = 0,
+            if (m_shutdown.load(std::memory_order_acquire))
+                return;
+
+            std::array<pollfd, 2> descriptors {
+                pollfd {
+                    .fd = m_fd,
+                    .events = POLLIN,
+                    .revents = 0,
+                },
+                pollfd {
+                    .fd = m_wakeFd,
+                    .events = POLLIN,
+                    .revents = 0,
+                },
             };
             int result = 0;
             do {
-                result = ::poll(&descriptor, 1, timeoutMilliseconds);
+                result = ::poll(descriptors.data(), m_wakeFd >= 0 ? 2 : 1, timeoutMilliseconds);
             } while (result < 0 && errno == EINTR);
         }
 
         void setQueueActive(bool active) override
         {
+            if (m_fd < 0)
+                return;
             // Best-effort: detaching a queue stops the kernel hashing flows to it.
             // Queue 0 is never detached, so a transient failure is non-fatal.
             ifreq request {};
@@ -148,9 +164,28 @@ namespace {
             static_cast<void>(::ioctl(m_fd, TUNSETQUEUE, &request));
         }
 
+        void shutdown() override
+        {
+            m_shutdown.store(true, std::memory_order_release);
+            m_useIoUring.store(false, std::memory_order_release);
+            {
+                std::lock_guard lock(m_ringMutex);
+                for (const std::shared_ptr<IoUring>& ring : m_rings)
+                    ring->cancel();
+            }
+            if (m_wakeFd >= 0) {
+                const std::uint64_t one = 1;
+                static_cast<void>(::write(m_wakeFd, &one, sizeof(one)));
+            }
+            if (m_fd >= 0) {
+                ::close(m_fd);
+                m_fd = -1;
+            }
+        }
+
         std::size_t read(std::span<std::uint8_t> packet) override
         {
-            if (packet.empty())
+            if (packet.empty() || m_shutdown.load(std::memory_order_acquire))
                 return 0;
             std::array<iovec, 1> iov { iovec { packet.data(), packet.size() } };
             if (const std::optional<std::size_t> moved = readWithIoUring(iov))
@@ -173,6 +208,8 @@ namespace {
         {
             if (packet.empty())
                 return true;
+            if (m_shutdown.load(std::memory_order_acquire))
+                return false;
             std::array<iovec, 1> iov { iovec { const_cast<std::uint8_t*>(packet.data()), packet.size() } };
             if (const std::optional<bool> ok = writeWithIoUring(iov, packet.size()))
                 return *ok;
@@ -192,6 +229,8 @@ namespace {
 
         std::size_t readv(std::span<const NetSegment> segments) override
         {
+            if (m_shutdown.load(std::memory_order_acquire))
+                return 0;
             const int count = buildIovecs(segments);
             if (count == 0)
                 return 0;
@@ -213,6 +252,8 @@ namespace {
 
         bool writev(std::span<const NetSegment> segments) override
         {
+            if (m_shutdown.load(std::memory_order_acquire))
+                return false;
             std::size_t total = 0;
             for (const NetSegment& segment : segments) {
                 if (segment.size > std::numeric_limits<std::size_t>::max() - total)
@@ -325,6 +366,8 @@ namespace {
 
         std::string m_name;
         int m_fd { -1 };
+        int m_wakeFd { -1 };
+        std::atomic_bool m_shutdown { false };
         std::atomic_bool m_useIoUring { IoUring::available() };
         std::mutex m_ringMutex;
         std::vector<std::shared_ptr<IoUring>> m_rings;

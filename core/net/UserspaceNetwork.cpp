@@ -658,7 +658,7 @@ namespace {
         {
         }
 
-        [[nodiscard]] std::string_view name() const override { return m_engine->name(); }
+        [[nodiscard]] std::string_view name() const override { return "user"; }
         [[nodiscard]] std::uint16_t virtioNetHeaderSize() const override { return ModernVirtioNetHeaderSize; }
 
         [[nodiscard]] std::size_t read(std::span<std::uint8_t> packet) override { return m_engine->receiveCopy(m_index, packet); }
@@ -679,7 +679,7 @@ std::vector<std::unique_ptr<NetworkBackend>> createUserspaceNetworkBackends(
 {
     const std::uint16_t count = queueCount == 0 ? 1 : queueCount;
     auto engine = std::make_shared<UserspaceNetwork>(config, count);
-    logInfo("virtio-net: userspace NAT {} dns {} ({} queue{})", engine->name(), config.dnsServer.toString(),
+    logInfo("net/user: {} dns={} queues={}{}", engine->name(), config.dnsServer.toString(),
         count, count == 1 ? "" : "s");
 
     std::vector<std::unique_ptr<NetworkBackend>> backends;

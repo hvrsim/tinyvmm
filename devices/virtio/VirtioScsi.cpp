@@ -232,8 +232,8 @@ namespace {
 } // namespace
 
 VirtioScsi::VirtioScsi(std::unique_ptr<BlockDevice> device, BlockPool& pool, std::uint16_t requestQueues,
-    bool cdrom, std::span<std::uint8_t> guestRam, MsiController* msi)
-    : VirtioPciDevice(virtioScsiConfig(requestQueues ? requestQueues : 1), guestRam, msi)
+    bool cdrom, std::span<std::uint8_t> guestRam, MsiController* msi, EventController* events)
+    : VirtioPciDevice(virtioScsiConfig(requestQueues ? requestQueues : 1), guestRam, msi, events)
     , m_device(std::move(device))
     , m_pool(pool)
     , m_requestQueues(requestQueues ? requestQueues : 1)

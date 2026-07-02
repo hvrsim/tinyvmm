@@ -87,6 +87,8 @@ public:
     TerminalRawMode(const TerminalRawMode&) = delete;
     TerminalRawMode& operator=(const TerminalRawMode&) = delete;
 
+    [[nodiscard]] bool active() const { return m_active; }
+
 private:
     static void installSignalHandlers()
     {
@@ -142,6 +144,8 @@ void ConsoleHost::start()
     for (Console* console : m_consoles) {
         if (console->inputIsTerminal()) {
             m_rawMode = std::make_unique<TerminalRawMode>(console->inputDescriptor());
+            if (!m_rawMode->active())
+                logWarning("console raw mode unavailable: Ctrl-C may terminate tinyvmm and Ctrl-A X may not work");
             break;
         }
     }

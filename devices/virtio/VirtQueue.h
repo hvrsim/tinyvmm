@@ -55,7 +55,7 @@ public:
     [[nodiscard]] std::uint64_t descriptorArea() const { return m_descriptorArea; }
     [[nodiscard]] std::uint64_t driverArea() const { return m_driverArea; }
     [[nodiscard]] std::uint64_t deviceArea() const { return m_deviceArea; }
-    [[nodiscard]] std::uint16_t notifyOffset() const { return 0; }
+    [[nodiscard]] std::uint16_t availableIndex() const { return m_lastAvailableIndex; }
 
     [[nodiscard]] bool popAvailable(VirtQueueRequest& request);
     void pushUsed(const VirtQueueRequest& request, std::uint32_t length);

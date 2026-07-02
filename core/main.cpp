@@ -79,6 +79,7 @@ struct NetworkConfig {
     std::string tapName;
     std::array<std::uint8_t, 6> mac { VirtioNet::DefaultMac };
     bool macAddressPlaceholder { false };
+    bool vhostOffload { true };
     std::optional<Ipv4Address> userDns;
 };
 
@@ -140,7 +141,7 @@ void printUsage(std::string_view program)
     logInfo("  [system]: firmware-path=<PVH firmware>, memory=<MiB>, cpus=<count>");
     logInfo("  [boot]: kernel=<PVH kernel>, initrd=<path>, cmdline=<path-or-raw-text>");
     logInfo("  [serial.N]: enabled=<true|false>, output=<stdio|path>");
-    logInfo("  [net]: mode=<tap|user>, tap-device=<name> (tap mode), mac-address=<xx:..>, dns=<a.b.c.d> (user mode)");
+    logInfo("  [net]: mode=<tap|user>, tap-device=<name> (implies tap), vhost-offload=<true|false>, mac-address=<xx:..>, dns=<a.b.c.d>");
     logInfo("  [logging]: enabled=<true|false>, output=<stdio|path>, level=<info|warn|error>");
     logInfo("  [disk]/[disk.N]: filepath=<raw image or .iso>, read-only=<true|false> (ISO images are always read-only)");
 }
@@ -404,7 +405,7 @@ void parseBootSection(ConfigParseState& state, const IniFile::Section& section, 
 
 void parseNetworkSection(ConfigParseState& state, const IniFile::Section& section)
 {
-    validateSectionKeys(section, { "mode", "tap-device", "mac-address", "dns" });
+    validateSectionKeys(section, { "mode", "tap-device", "vhost-offload", "mac-address", "dns" });
 
     NetworkConfig network;
     network.enabled = true;
@@ -416,19 +417,23 @@ void parseNetworkSection(ConfigParseState& state, const IniFile::Section& sectio
             throw std::invalid_argument("net.tap-device must not be empty");
     }
 
-    if (const IniFile::Entry* entry = findEntry(section, "mode")) {
-        const std::string mode = toLower(entry->value);
+    const IniFile::Entry* modeEntry = findEntry(section, "mode");
+    if (modeEntry) {
+        const std::string mode = toLower(modeEntry->value);
         if (mode == "tap")
             network.mode = NetworkMode::Tap;
         else if (mode == "user" || mode == "nat" || mode == "emulated")
             network.mode = NetworkMode::User;
         else
             throw std::invalid_argument("net.mode must be 'tap' or 'user'");
-    } else {
-        // Default to the userspace engine when no TAP is named, so the guest gets
-        // networking with no host setup; otherwise keep the TAP behaviour.
-        network.mode = tapEntry ? NetworkMode::Tap : NetworkMode::User;
-    }
+    } else
+        network.mode = NetworkMode::User;
+
+    if (tapEntry)
+        network.mode = NetworkMode::Tap;
+
+    if (const IniFile::Entry* entry = findEntry(section, "vhost-offload"))
+        network.vhostOffload = parseBool(entry->value, "net.vhost-offload");
 
     if (const IniFile::Entry* entry = findEntry(section, "mac-address")) {
         if (entry->value == "...")
@@ -762,93 +767,97 @@ int runVirtualMachine(VmConfig config)
 {
     Machine machine(config.machine);
 
-    ConsoleStreamRegistry registry;
-    IsaDevice isaDevice(config.machine.memorySizeBytes);
-    PciHostBridge pciHostBridge;
-    PciEcamWindow pciEcamWindow(pciHostBridge);
-    std::optional<IoApic> ioApic;
-    LegacyInterruptController* legacyInterrupts = machine.legacyInterruptController();
-    if (!legacyInterrupts && machine.msiController()) {
-        ioApic.emplace(machine.msiController());
-        machine.addMmioDevice(X86IoApicAddress, X86IoApicSize, *ioApic);
-        legacyInterrupts = &*ioApic;
-    }
-
-    std::vector<std::unique_ptr<Uart16550>> serialPorts;
-    serialPorts.reserve(config.serials.size());
-    for (const SerialConfig& serialConfig : config.serials) {
-        if (!serialConfig.enabled)
-            continue;
-
-        const SerialPortDefinition& port = X86SerialPorts[serialConfig.index];
-        auto serial = std::make_unique<Uart16550>(legacyInterrupts, port);
-        bindConsoleStream(*serial, registry, serialConfig.output);
-        machine.addIoDevice(port.base, static_cast<std::uint16_t>(port.base + Uart16550::PortCount - 1), *serial);
-        machine.attachConsole(*serial);
-        serialPorts.push_back(std::move(serial));
-    }
-
-    machine.addIoDevice(IsaDevice::DebugExitPort, IsaDevice::DebugExitPort, isaDevice);
-    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmTimerLastPort, isaDevice);
-    machine.addIoDevice(IsaDevice::PicMasterCommandPort, IsaDevice::PicMasterDataPort, isaDevice);
-    machine.addIoDevice(IsaDevice::PicSlaveCommandPort, IsaDevice::PicSlaveDataPort, isaDevice);
-    machine.addIoDevice(IsaDevice::RtcIndexPort, IsaDevice::RtcDataPort, isaDevice);
-    machine.addIoDevice(IsaDevice::I8042CommandPort, IsaDevice::I8042CommandPort, isaDevice);
-    machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
-    machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
-    machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
-
-    std::uint8_t nextPciDevice = 1;
-
-    // One request virtqueue per guest CPU lets the guest spread I/O across cores;
-    // every disk shares the BlockPool that runs the actual transfers in parallel.
-    BlockPool blockPool;
-    const auto requestQueues = static_cast<std::uint16_t>(std::max<std::uint32_t>(config.machine.cpuCount, 1));
-
-    std::vector<std::unique_ptr<VirtioScsi>> disks;
-    disks.reserve(config.disks.size());
-    for (const DiskConfig& diskConfig : config.disks) {
-        const std::uint32_t blockSize = diskConfig.cdrom ? 2048 : 512;
-        auto backing = createBlockDevice(diskConfig.path, diskConfig.readOnly, blockSize);
-        auto disk = std::make_unique<VirtioScsi>(std::move(backing), blockPool, requestQueues, diskConfig.cdrom,
-            machine.guestRam(), machine.msiController());
-        pciHostBridge.addDevice(0, allocatePciDevice(nextPciDevice), 0, *disk);
-        disks.push_back(std::move(disk));
-    }
-
-    std::unique_ptr<VirtioNet> net;
-    if (config.network.enabled) {
-        // Request one virtqueue pair and backend queue per guest CPU (capped); a
-        // multiqueue TAP may return fewer queues if it is not multiqueue-capable.
-        const auto desiredPairs = static_cast<std::uint16_t>(
-            std::min<std::uint32_t>(std::max<std::uint32_t>(config.machine.cpuCount, 1), VirtioNet::MaxQueuePairs));
-        std::vector<std::unique_ptr<NetworkBackend>> backends;
-        if (config.network.mode == NetworkMode::Tap) {
-            backends = createTapNetworkBackends(config.network.tapName, desiredPairs);
-        } else {
-            UserspaceNetworkConfig userConfig;
-            if (config.network.userDns)
-                userConfig.dnsServer = *config.network.userDns;
-            backends = createUserspaceNetworkBackends(userConfig, desiredPairs);
+    {
+        ConsoleStreamRegistry registry;
+        IsaDevice isaDevice(config.machine.memorySizeBytes);
+        PciHostBridge pciHostBridge;
+        PciEcamWindow pciEcamWindow(pciHostBridge);
+        std::optional<IoApic> ioApic;
+        LegacyInterruptController* legacyInterrupts = machine.legacyInterruptController();
+        if (!legacyInterrupts && machine.msiController()) {
+            ioApic.emplace(machine.msiController());
+            machine.addMmioDevice(X86IoApicAddress, X86IoApicSize, *ioApic);
+            legacyInterrupts = &*ioApic;
         }
-        const auto netQueuePairs = static_cast<std::uint16_t>(backends.size());
-        net = std::make_unique<VirtioNet>(
-            std::move(backends), netQueuePairs, machine.guestRam(), machine.msiController(), config.network.mac);
-        pciHostBridge.addDevice(0, allocatePciDevice(nextPciDevice), 0, *net);
+
+        std::array<const SerialConfig*, X86SerialPortCount> serialConfigByIndex {};
+        for (const SerialConfig& serialConfig : config.serials)
+            serialConfigByIndex[serialConfig.index] = &serialConfig;
+
+        std::vector<std::unique_ptr<Uart16550>> serialPorts;
+        serialPorts.reserve(X86SerialPortCount);
+        for (std::size_t index = 0; index < X86SerialPortCount; ++index) {
+            const SerialPortDefinition& port = X86SerialPorts[index];
+            auto serial = std::make_unique<Uart16550>(legacyInterrupts, port);
+            if (const SerialConfig* serialConfig = serialConfigByIndex[index]; serialConfig && serialConfig->enabled) {
+                bindConsoleStream(*serial, registry, serialConfig->output);
+                machine.attachConsole(*serial);
+            }
+            machine.addIoDevice(port.base, static_cast<std::uint16_t>(port.base + Uart16550::PortCount - 1), *serial);
+            serialPorts.push_back(std::move(serial));
+        }
+
+        machine.addIoDevice(IsaDevice::DebugExitPort, IsaDevice::DebugExitPort, isaDevice);
+        machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmTimerLastPort, isaDevice);
+        machine.addIoDevice(IsaDevice::PicMasterCommandPort, IsaDevice::PicMasterDataPort, isaDevice);
+        machine.addIoDevice(IsaDevice::PicSlaveCommandPort, IsaDevice::PicSlaveDataPort, isaDevice);
+        machine.addIoDevice(IsaDevice::RtcIndexPort, IsaDevice::RtcDataPort, isaDevice);
+        machine.addIoDevice(IsaDevice::I8042CommandPort, IsaDevice::I8042CommandPort, isaDevice);
+        machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);
+        machine.addMmioDevice(PciHostBridge::MmioWindowBase, PciHostBridge::MmioWindowSize, pciHostBridge);
+        machine.addMmioDevice(PciHostBridge::EcamBase, PciHostBridge::EcamWindowSize, pciEcamWindow);
+
+        std::uint8_t nextPciDevice = 1;
+
+        // One request virtqueue per guest CPU lets the guest spread I/O across cores;
+        // every disk shares the BlockPool that runs the actual transfers in parallel.
+        BlockPool blockPool;
+        const auto requestQueues = static_cast<std::uint16_t>(std::max<std::uint32_t>(config.machine.cpuCount, 1));
+
+        std::vector<std::unique_ptr<VirtioScsi>> disks;
+        disks.reserve(config.disks.size());
+        for (const DiskConfig& diskConfig : config.disks) {
+            const std::uint32_t blockSize = diskConfig.cdrom ? 2048 : 512;
+            auto backing = createBlockDevice(diskConfig.path, diskConfig.readOnly, blockSize);
+            auto disk = std::make_unique<VirtioScsi>(std::move(backing), blockPool, requestQueues, diskConfig.cdrom,
+                machine.guestRam(), machine.msiController(), machine.eventController());
+            pciHostBridge.addDevice(0, allocatePciDevice(nextPciDevice), 0, *disk);
+            disks.push_back(std::move(disk));
+        }
+
+        std::unique_ptr<VirtioNet> net;
+        if (config.network.enabled) {
+            // Request one virtqueue pair and backend queue per guest CPU (capped); a
+            // multiqueue TAP may return fewer queues if it is not multiqueue-capable.
+            const auto desiredPairs = static_cast<std::uint16_t>(
+                std::min<std::uint32_t>(std::max<std::uint32_t>(config.machine.cpuCount, 1), VirtioNet::MaxQueuePairs));
+            std::vector<std::unique_ptr<NetworkBackend>> backends;
+            if (config.network.mode == NetworkMode::Tap) {
+                backends = createTapNetworkBackends(config.network.tapName, desiredPairs);
+            } else {
+                UserspaceNetworkConfig userConfig;
+                if (config.network.userDns)
+                    userConfig.dnsServer = *config.network.userDns;
+                backends = createUserspaceNetworkBackends(userConfig, desiredPairs);
+            }
+            const auto netQueuePairs = static_cast<std::uint16_t>(backends.size());
+            net = std::make_unique<VirtioNet>(
+                std::move(backends), netQueuePairs, machine.guestRam(), machine.msiController(),
+                machine.eventController(), config.network.vhostOffload, config.network.mac);
+            pciHostBridge.addDevice(0, allocatePciDevice(nextPciDevice), 0, *net);
+        }
+
+        const std::string_view bootName = config.bootKind == BootKind::Kernel ? "kernel" : "firmware";
+        logInfo("PVH-booting {} on the {} backend with {} MiB of RAM and {} vCPU{}",
+            bootName, machine.hypervisorName(), config.machine.memorySizeBytes >> 20,
+            config.machine.cpuCount, config.machine.cpuCount == 1 ? "" : "s");
+        machine.run();
+        net.reset();
+        blockPool.drain();
+        disks.clear();
+        serialPorts.clear();
     }
 
-    // Drain outstanding disk I/O before the devices (and their backing files) are
-    // torn down, so no BlockPool completion outlives them.
-    struct PoolGuard {
-        BlockPool& pool;
-        ~PoolGuard() { pool.drain(); }
-    } poolGuard { blockPool };
-
-    const std::string_view bootName = config.bootKind == BootKind::Kernel ? "kernel" : "firmware";
-    logInfo("PVH-booting {} on the {} backend with {} MiB of RAM and {} vCPU{}",
-        bootName, machine.hypervisorName(), config.machine.memorySizeBytes >> 20,
-        config.machine.cpuCount, config.machine.cpuCount == 1 ? "" : "s");
-    machine.run();
     logInfo("guest halted");
     return EXIT_SUCCESS;
 }

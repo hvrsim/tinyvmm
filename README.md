@@ -24,10 +24,11 @@ deliberately minimal, chipset-free substrate:
   available, falling back to positioned file I/O otherwise.
 - Two interchangeable **virtio-net** backends behind one seam on Linux: a
   high-performance **multiqueue TAP** device (zero-copy to the kernel, with
-  io_uring-backed packet I/O when available) and a portable **userspace NAT
-  engine** (`core/net`) that reverse-engineers the guest's frames onto ordinary
-  host sockets, so the guest reaches the network with no host configuration.
-  Windows currently supports the userspace NAT mode.
+  io_uring-backed packet I/O when available and `/dev/vhost-net` offload through
+  KVM ioeventfd/irqfd when the guest programs compatible split rings) and a
+  portable **userspace NAT engine** (`core/net`) that reverse-engineers the
+  guest's frames onto ordinary host sockets, so the guest reaches the network
+  with no host configuration. Windows currently supports the userspace NAT mode.
 
 End to end, it boots a stock Linux PVH kernel that enumerates the virtio-scsi
 HBA, attaches the SCSI disk, and mounts its root filesystem over the serial
@@ -208,7 +209,9 @@ control queue, so receive and transmit scale across cores.
 - `mode = "tap"` (the default when `tap-device` is set) is the high-performance
   Linux backend: it opens one `IFF_MULTI_QUEUE` TAP queue per pair and moves
   frames zero-copy between the guest's virtqueue buffers and the kernel. Requires
-  a preconfigured TAP interface named by `tap-device`.
+  a preconfigured TAP interface named by `tap-device`. vhost-net offload is
+  attempted by default; set `vhost-offload = false` to force the userspace
+  virtio-net data path over the TAP queues.
 - `mode = "user"` (the default when no `tap-device` is set) is the portable
   userspace NAT engine (`core/net`): it reverse-engineers the guest's
   Ethernet/ARP/IPv4/ICMP/UDP/TCP frames and bridges flows onto ordinary host

@@ -27,7 +27,7 @@ public:
     static constexpr std::uint16_t QueueSize = 256;
 
     VirtioScsi(std::unique_ptr<BlockDevice> device, BlockPool& pool, std::uint16_t requestQueues,
-        bool cdrom, std::span<std::uint8_t> guestRam, MsiController* msi);
+        bool cdrom, std::span<std::uint8_t> guestRam, MsiController* msi, EventController* events = nullptr);
 
 private:
     // virtio-scsi virtqueue layout: controlq, eventq, then the request queues.

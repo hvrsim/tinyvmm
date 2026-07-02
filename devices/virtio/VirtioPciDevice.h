@@ -15,6 +15,7 @@
 
 namespace tinyvmm {
 
+class EventController;
 class MsiController;
 
 struct VirtioPciDeviceConfig {
@@ -50,13 +51,16 @@ public:
     void mmioWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value) override;
 
 protected:
-    VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<std::uint8_t> guestRam, MsiController* msi);
+    VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<std::uint8_t> guestRam,
+        MsiController* msi, EventController* events = nullptr);
     virtual ~VirtioPciDevice() = default;
 
     [[nodiscard]] std::uint64_t driverFeatures() const { return m_driverFeatures; }
     [[nodiscard]] VirtQueue& queue(std::uint16_t index) { return m_queues[index]; }
     [[nodiscard]] std::uint16_t queueCount() const { return static_cast<std::uint16_t>(m_queues.size()); }
     [[nodiscard]] std::span<std::uint8_t> guestRam() const { return m_guestRam; }
+    [[nodiscard]] EventController* eventController() const { return m_events; }
+    [[nodiscard]] std::uint64_t queueNotifyAddress(std::uint16_t queueIndex) const;
 
     // Raise this queue's interrupt from a context that already holds the queue's
     // lock (i.e. from inside processQueue).
@@ -83,7 +87,17 @@ protected:
     virtual void deviceConfigWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value);
     virtual void resetDevice();
     virtual void resetQueue(std::uint16_t queueIndex);
+    virtual void beforeQueueKick(std::uint16_t queueIndex);
+    [[nodiscard]] virtual bool queueKickOffloaded(std::uint16_t queueIndex) const;
     virtual void processQueue(std::uint16_t queueIndex, VirtQueue& queue) = 0;
+
+    // The address/data pair to inject for an MSI-X vector.
+    struct MsiMessage {
+        std::uint64_t address { 0 };
+        std::uint32_t data { 0 };
+    };
+
+    [[nodiscard]] std::optional<MsiMessage> queueMsiMessage(std::uint16_t queueIndex) const;
 
 private:
     static constexpr std::uint64_t CommonCfgOffset = 0x0000;
@@ -93,6 +107,7 @@ private:
     static constexpr std::uint64_t MsixTableOffset = 0x4000;
     static constexpr std::uint64_t MsixPbaOffset = 0x5000;
     static constexpr std::uint8_t ModernBarIndex = 0;
+    static constexpr std::uint32_t NotifyMultiplier = 4;
     static constexpr std::uint16_t NoMsixVector = 0xffff;
 
     void kickQueue(std::uint16_t queueIndex);
@@ -109,12 +124,6 @@ private:
     [[nodiscard]] std::uint64_t pbaRead(std::uint64_t offset, std::uint8_t size) const;
     [[nodiscard]] std::uint32_t msixEntryDword(std::uint16_t vector, std::uint8_t dword) const;
     [[nodiscard]] bool msixVectorMasked(std::uint16_t vector) const;
-
-    // The address/data pair to inject for an MSI-X vector.
-    struct MsiMessage {
-        std::uint64_t address { 0 };
-        std::uint32_t data { 0 };
-    };
 
     // Under m_irqMutex, decide whether vector should fire now: returns its message
     // to signal, or std::nullopt if it is disabled/masked (in which case it is
@@ -148,6 +157,8 @@ private:
     std::uint16_t m_queueSelect { 0 };
     std::uint8_t m_deviceStatus { 0 };
     std::uint8_t m_configGeneration { 0 };
+    std::uint64_t m_modernBarBase { 0 };
+    EventController* m_events { nullptr };
     std::uint8_t m_isrStatus { 0 };
 };
 

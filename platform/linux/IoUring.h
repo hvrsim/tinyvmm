@@ -24,6 +24,7 @@ public:
     [[nodiscard]] int readv(std::uint64_t offset, std::span<const iovec> buffers);
     [[nodiscard]] int writev(std::uint64_t offset, std::span<const iovec> buffers);
     [[nodiscard]] int fsyncData();
+    void cancel();
 
 private:
     void cleanup();

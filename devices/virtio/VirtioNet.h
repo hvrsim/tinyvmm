@@ -2,6 +2,7 @@
 
 #include "devices/virtio/VirtioPciDevice.h"
 #include "platform/NetworkBackend.h"
+#include "platform/net/VhostNet.h"
 
 #include <array>
 #include <atomic>
@@ -30,7 +31,8 @@ public:
     static constexpr std::array<std::uint8_t, 6> DefaultMac { 0x02, 0x54, 0x00, 0x12, 0x34, 0x56 };
 
     VirtioNet(std::vector<std::unique_ptr<NetworkBackend>> backends, std::uint16_t queuePairs,
-        std::span<std::uint8_t> guestRam, MsiController* msi, std::array<std::uint8_t, 6> mac = DefaultMac);
+        std::span<std::uint8_t> guestRam, MsiController* msi, EventController* events,
+        bool vhostOffload, std::array<std::uint8_t, 6> mac = DefaultMac);
     ~VirtioNet() override;
 
     VirtioNet(const VirtioNet&) = delete;
@@ -45,6 +47,8 @@ private:
         std::condition_variable bufferPosted; // Signalled when the guest posts RX buffers.
         std::thread receiveThread;
         std::vector<NetSegment> txSegments; // Reused gather list (held under the TX queue lock).
+        std::atomic_bool vhostActive { false };
+        std::atomic_bool vhostUnavailable { false };
     };
 
     [[nodiscard]] std::uint16_t receiveQueueIndex(std::uint16_t pair) const { return static_cast<std::uint16_t>(2 * pair); }
@@ -56,13 +60,19 @@ private:
     [[nodiscard]] std::uint64_t deviceConfigRead(std::uint64_t offset, std::uint8_t size) const override;
     void deviceConfigWrite(std::uint64_t offset, std::uint8_t size, std::uint64_t value) override;
     void resetDevice() override;
+    void resetQueue(std::uint16_t queueIndex) override;
+    void beforeQueueKick(std::uint16_t queueIndex) override;
+    [[nodiscard]] bool queueKickOffloaded(std::uint16_t queueIndex) const override;
     void processQueue(std::uint16_t queueIndex, VirtQueue& queue) override;
 
     void receiveLoop(std::uint16_t pair);
     void stopReceiveLoops();
+    void dropVhostOffload();
     void processTransmitQueue(std::uint16_t pair, VirtQueue& queue);
     void processControlQueue(VirtQueue& queue);
     void setActiveQueuePairs(std::uint16_t pairs);
+    void tryStartVhost(std::uint16_t pair);
+    void stopVhost(std::uint16_t pair);
 
     void buildWritableSegments(const VirtQueueRequest& request, std::vector<NetSegment>& segments) const;
     [[nodiscard]] std::size_t copyFrameToGuest(const VirtQueueRequest& request, std::span<const std::uint8_t> frame, std::vector<std::uint8_t>& scratch) const;
@@ -75,6 +85,9 @@ private:
     [[nodiscard]] bool appendReadableBytes(VirtQueue& queue, const VirtQueueRequest& request, std::size_t skipBytes, std::size_t maxBytes, std::vector<std::uint8_t>& bytes);
 
     std::vector<std::unique_ptr<QueuePair>> m_pairs;
+    std::vector<std::unique_ptr<VhostNetAccelerator>> m_vhost;
+    EventController* m_events { nullptr };
+    bool m_vhostOffload { true };
     std::uint16_t m_queuePairs { 1 };
     std::uint16_t m_backendHeaderSize { 12 }; // Cached; the backend's header size is constant.
     std::array<std::uint8_t, 6> m_mac;

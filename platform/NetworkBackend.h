@@ -55,6 +55,10 @@ public:
     // packets to queues the guest has brought up. The default is a no-op.
     virtual void setQueueActive(bool active) { static_cast<void>(active); }
 
+    // Request that any blocking waits wake and fail/drain quickly during device
+    // teardown. The default is a no-op for purely userspace backends.
+    virtual void shutdown() { }
+
     // The backend's pollable host handle, or InvalidNetworkHandle when it has
     // none. Only a backend that owns a real kernel queue (the TAP device) returns
     // a handle; the userspace engine returns InvalidNetworkHandle. See

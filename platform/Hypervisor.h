@@ -9,6 +9,7 @@ namespace tinyvmm {
 
 struct MemoryRegion;
 class GuestIoDispatcher;
+class EventController;
 class LegacyInterruptController;
 class MsiController;
 
@@ -27,6 +28,10 @@ public:
     // The legacy interrupt controller used by ISA devices, or nullptr if the
     // backend cannot inject line-based interrupts.
     [[nodiscard]] virtual LegacyInterruptController* legacyInterruptController() { return nullptr; }
+
+    // Optional host event acceleration surface (Linux ioeventfd/irqfd). Devices
+    // use it only when present and otherwise keep trapping to userspace.
+    [[nodiscard]] virtual EventController* eventController() { return nullptr; }
 
     // Optional: bring up an interrupt controller / system timer (e.g. an
     // in-kernel PIC/IOAPIC/LAPIC and PIT). Must be called before createVcpu().

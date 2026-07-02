@@ -14,6 +14,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         GuestMemory.cpp
         linux/IoUring.cpp
         net/TapNetworkBackend.cpp
+        net/VhostNet.cpp
         net/HostSocket.cpp
         block/FileBlockDevice.cpp
         block/IoUringBlockDevice.cpp)
@@ -45,7 +46,8 @@ elseif (WIN32)
         win/FileBlockDevice.cpp
         win/IoRingBlockDevice.cpp
         win/HostSocket.cpp
-        win/TapNetworkBackend.cpp)
+        win/TapNetworkBackend.cpp
+        win/VhostNet.cpp)
     target_link_libraries(tinyvmm PRIVATE WinHvPlatform WinHvEmulation ws2_32)
 else()
     message(FATAL_ERROR "tinyvmm: no host backend for ${CMAKE_SYSTEM_NAME}; implement one under platform/")

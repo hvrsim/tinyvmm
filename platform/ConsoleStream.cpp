@@ -60,6 +60,11 @@ namespace {
         return STDIN_FILENO;
     }
 
+    [[nodiscard]] int controllingTerminalDescriptor()
+    {
+        return ::open("/dev/tty", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    }
+
     int closeDescriptor(int fd)
     {
         return ::close(fd);
@@ -79,7 +84,14 @@ namespace {
 
 std::shared_ptr<ConsoleStream> ConsoleStream::stdio()
 {
-    return std::shared_ptr<ConsoleStream>(new ConsoleStream(stdoutDescriptor(), false, stdinDescriptor(), false, "stdio"));
+    const int inputFd = stdinDescriptor();
+    if (descriptorIsTerminal(inputFd))
+        return std::shared_ptr<ConsoleStream>(new ConsoleStream(stdoutDescriptor(), false, inputFd, false, "stdio"));
+
+    const int tty = controllingTerminalDescriptor();
+    if (tty >= 0)
+        return std::shared_ptr<ConsoleStream>(new ConsoleStream(stdoutDescriptor(), false, tty, true, "stdio"));
+    return std::shared_ptr<ConsoleStream>(new ConsoleStream(stdoutDescriptor(), false, inputFd, false, "stdio"));
 }
 
 std::shared_ptr<ConsoleStream> ConsoleStream::file(std::string_view path)

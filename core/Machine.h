@@ -19,6 +19,7 @@
 namespace tinyvmm {
 
 class Console;
+class EventController;
 class IoDevice;
 class LegacyInterruptController;
 class MmioDevice;
@@ -51,6 +52,7 @@ public:
     [[nodiscard]] std::span<std::uint8_t> guestRam() const { return m_memory.bytes(); }
     [[nodiscard]] MsiController* msiController() const { return m_hypervisor->msiController(); }
     [[nodiscard]] LegacyInterruptController* legacyInterruptController() const { return m_hypervisor->legacyInterruptController(); }
+    [[nodiscard]] EventController* eventController() const { return m_hypervisor->eventController(); }
 
 private:
     void mapGuestRam();
