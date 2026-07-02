@@ -46,8 +46,8 @@ private:
     std::vector<Console*> m_consoles;
     std::thread m_thread;
     std::atomic_bool m_stopRequested { false };
-    int m_wakeReadFd { -1 };
-    int m_wakeWriteFd { -1 };
+    std::intptr_t m_wakeReadHandle { -1 };
+    std::intptr_t m_wakeWriteHandle { -1 };
     std::unique_ptr<TerminalRawMode> m_rawMode;
     std::function<void()> m_quitHandler;
     bool m_escapePending { false };

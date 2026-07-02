@@ -5,16 +5,18 @@ before making changes. Following these conventions is mandatory, not optional.
 
 ## What this project is
 
-tinyvmm is a lightweight Linux/KVM hypervisor written in **C++20**. Its goal is
+tinyvmm is a lightweight KVM/WHPX hypervisor written in **C++20**. Its goal is
 to boot Linux ISOs using the host's native virtualization stack:
 
 - **Linux** -> KVM (`/dev/kvm`)
+- **Windows** -> WHPX (Windows Hypervisor Platform)
 
-tinyvmm currently targets Linux/x86-64 only; configuring on any other operating
-system or CPU architecture is a hard build-time error. The core engine is host-
-and CPU-architecture-agnostic — every OS syscall and CPU-specific facility lives
-behind a `platform/` interface or factory — so a Windows/WHPX or AArch64 port is
-additive and never rewrites the core engine (see "How to extend").
+tinyvmm currently targets x86-64 hosts only; configuring on any other CPU
+architecture is a hard build-time error. The core engine is host- and
+CPU-architecture-agnostic — every OS syscall and CPU-specific facility lives
+behind a `platform/` interface or factory — so additional host or guest
+architectures are additive and never rewrite the core engine (see "How to
+extend").
 
 It is intentionally small. Prefer a clean, well-factored core over breadth of
 features.
@@ -28,7 +30,7 @@ code in the folder that matches its responsibility — do not blur the boundarie
 |-------------|-------------------------------------------------------------|----------|
 | `core/`     | The host- and CPU-architecture-agnostic hypervisor engine and device model; owns the device bus, PCI model, ACPI/PVH, and the block pool | `core/main.cpp`, `core/Machine.cpp`, `core/DeviceBus.cpp`, `core/Device.h` |
 | `devices/`  | Device emulation (concrete `IoDevice`/`MmioDevice` implementations); OS-agnostic | `devices/char/Uart16550.cpp`, `devices/virtio/VirtioScsi.cpp` |
-| `platform/` | Host backends and every OS-/arch-specific service, behind interfaces & factories `core/` builds on: hypervisor, guest memory, console I/O, logging, block and network backends | `platform/kvm/KvmVcpu.cpp`, `platform/GuestMemory.cpp`, `platform/BlockBackend.h`, `platform/NetworkBackend.h` |
+| `platform/` | Host backends and every OS-/arch-specific service, behind interfaces & factories `core/` builds on: hypervisor, guest memory, console I/O, logging, block and network backends | `platform/kvm/KvmVcpu.cpp`, `platform/whp/WhpVcpu.cpp`, `platform/BlockBackend.h`, `platform/NetworkBackend.h` |
 
 Architectural rules:
 
@@ -51,8 +53,8 @@ Architectural rules:
   The host backend is selected once in
   `platform/Backend.cpp::createHostHypervisor()` (guarded by `__linux__` /
   `_WIN32`); `platform/CMakeLists.txt` compiles the matching OS sources and,
-  within Linux, the CPU-arch-specific KVM vCPU (x86-64 today). An unsupported OS
-  or architecture is a build-time error, so a port is purely additive.
+  within each OS, the CPU-arch-specific vCPU sources (x86-64 today). An unsupported
+  OS or architecture is a build-time error, so a port is purely additive.
 - **Includes are quoted and rooted at the repository.** Write
   `#include "core/Machine.h"`, never relative `../` paths.
 
@@ -64,10 +66,12 @@ cmake --build build -j        # build the single `tinyvmm` executable
 ./build/tinyvmm --help        # prints command-line usage
 ```
 
-- Requires a C++20 compiler (tested with g++ 15) and CMake >= 3.20.
+- Requires a C++20 compiler (tested with g++ 15 on Linux) and CMake >= 3.20.
 - Each source folder contributes to one executable via `target_sources(tinyvmm ...)`.
 - Running the KVM backend needs access to `/dev/kvm` (membership of the `kvm`
   group).
+- Running the WHPX backend needs x86-64 Windows with Windows Hypervisor Platform
+  enabled.
 - **WSL note:** configuring CMake on a drvfs-mounted path (`/mnt/...`) can fail
   with `Operation not permitted`. Use a build directory on a native (ext4) path,
   e.g. `cmake -S . -B ~/tinyvmm-build`.
@@ -137,7 +141,7 @@ fits already in the codebase:
 2. Add the `.cpp` to `devices/CMakeLists.txt`.
 3. Register it in `core/main.cpp` with `machine.addIoDevice(first, last, device)`.
 
-**Add a platform (host) backend — e.g. a Windows/WHPX port:**
+**Add a platform (host) backend:**
 1. Implement the `platform/` `Hypervisor` and `Vcpu` interfaces under
    `platform/<name>/`, driving guest port-I/O and MMIO through the
    `GuestIoDispatcher&` handed to `createVcpu` (never reach into `core/`).
@@ -156,11 +160,11 @@ fits already in the codebase:
   (`VirtioScsi`) changes.
 
 **Add a CPU-architecture (guest) port — e.g. AArch64:**
-- The KVM guest bring-up (register/reset state, CPUID, in-kernel PIC/PIT) is
-  x86-64 only (guarded by `__x86_64__`). An AArch64 vCPU (`KVM_ARM_VCPU_INIT`,
-  GICv3, PL011 UART, virtio-mmio, FDT boot instead of PVH) is a new
-  arch-specific source selected by `CMAKE_SYSTEM_PROCESSOR` in
-  `platform/CMakeLists.txt`, alongside the x86 sources.
+- The KVM and WHPX guest bring-up (register/reset state, CPUID, interrupt
+  injection) is x86-64 only today. An AArch64 vCPU (`KVM_ARM_VCPU_INIT`, GICv3,
+  PL011 UART, virtio-mmio, FDT boot instead of PVH) is a new arch-specific
+  source selected by `CMAKE_SYSTEM_PROCESSOR` in `platform/CMakeLists.txt`,
+  alongside the x86 sources.
 
 ## Commit messages
 
@@ -185,7 +189,7 @@ platform/kvm: dispatch trapped port I/O to the device bus
 
 ## Definition of done
 
-- Builds clean with `-Wall -Wextra -Wpedantic`, zero warnings.
+- Builds clean with `-Wall -Wextra -Wpedantic` (or `/W4` on MSVC), zero warnings.
 - `clang-format` produces no diff.
 - New behavior is exercised (the PVH serial stub or Linux boot path must still work on KVM).
 - The layering holds: `platform/` includes nothing from `core/` or `devices/`,

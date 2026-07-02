@@ -136,8 +136,8 @@ void ConsoleHost::start()
         return;
     }
     ::fcntl(wake[0], F_SETFL, O_NONBLOCK);
-    m_wakeReadFd = wake[0];
-    m_wakeWriteFd = wake[1];
+    m_wakeReadHandle = wake[0];
+    m_wakeWriteHandle = wake[1];
 
     for (Console* console : m_consoles) {
         if (console->inputIsTerminal()) {
@@ -164,25 +164,25 @@ void ConsoleHost::stop()
 
     m_rawMode.reset();
 
-    if (m_wakeReadFd >= 0) {
-        ::close(m_wakeReadFd);
-        m_wakeReadFd = -1;
+    if (m_wakeReadHandle >= 0) {
+        ::close(static_cast<int>(m_wakeReadHandle));
+        m_wakeReadHandle = -1;
     }
-    if (m_wakeWriteFd >= 0) {
-        ::close(m_wakeWriteFd);
-        m_wakeWriteFd = -1;
+    if (m_wakeWriteHandle >= 0) {
+        ::close(static_cast<int>(m_wakeWriteHandle));
+        m_wakeWriteHandle = -1;
     }
 }
 
 void ConsoleHost::wake()
 {
-    if (m_wakeWriteFd < 0)
+    if (m_wakeWriteHandle < 0)
         return;
 
     const std::uint8_t token = 0;
     ssize_t result = 0;
     do {
-        result = ::write(m_wakeWriteFd, &token, 1);
+        result = ::write(static_cast<int>(m_wakeWriteHandle), &token, 1);
     } while (result < 0 && errno == EINTR);
 }
 
@@ -241,7 +241,7 @@ void ConsoleHost::run()
     std::vector<pollfd> pollfds;
     while (!m_stopRequested) {
         pollfds.clear();
-        pollfds.push_back({ .fd = m_wakeReadFd, .events = POLLIN, .revents = 0 });
+        pollfds.push_back({ .fd = static_cast<int>(m_wakeReadHandle), .events = POLLIN, .revents = 0 });
         for (int fd : fds)
             pollfds.push_back({ .fd = fd, .events = POLLIN, .revents = 0 });
 
@@ -255,7 +255,7 @@ void ConsoleHost::run()
 
         if (pollfds[0].revents & POLLIN) {
             std::array<std::uint8_t, 64> drain {};
-            while (::read(m_wakeReadFd, drain.data(), drain.size()) > 0) { }
+            while (::read(static_cast<int>(m_wakeReadHandle), drain.data(), drain.size()) > 0) { }
             if (m_stopRequested)
                 return;
         }

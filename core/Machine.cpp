@@ -53,7 +53,7 @@ Machine::Machine(const MachineConfig& config)
     m_vcpuConfig.bootMode = config.bootMode;
     m_vcpuConfig.cpuCount = m_cpuCount;
 
-    m_hypervisor = createHostHypervisor();
+    m_hypervisor = createHostHypervisor(m_cpuCount);
 
     if (config.enableInterruptController)
         m_hypervisor->createInterruptController();

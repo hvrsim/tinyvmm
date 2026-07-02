@@ -68,6 +68,12 @@ public:
     // instead of servicing it in userspace.
     [[nodiscard]] virtual bool supportsKernelOffload() const { return false; }
 
+    // Whether this backend can consume and produce virtio-net checksum/TSO
+    // offload metadata in the virtio-net header. Userspace NAT parses ordinary
+    // Ethernet frames, so it must leave these disabled; TAP enables them because
+    // the Linux kernel queue consumes the vnet header directly.
+    [[nodiscard]] virtual bool supportsVirtioNetOffloads() const { return false; }
+
 protected:
     NetworkBackend() = default;
 };

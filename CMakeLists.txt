@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 project(tinyvmm
     VERSION 0.1.0
-    DESCRIPTION "A lightweight KVM hypervisor"
+    DESCRIPTION "A lightweight hardware-accelerated hypervisor"
     LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -21,7 +21,11 @@ target_include_directories(tinyvmm PRIVATE ${PROJECT_SOURCE_DIR})
 target_compile_features(tinyvmm PRIVATE cxx_std_20)
 target_link_libraries(tinyvmm PRIVATE Threads::Threads)
 
-target_compile_options(tinyvmm PRIVATE -Wall -Wextra -Wpedantic)
+if (MSVC)
+    target_compile_options(tinyvmm PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(tinyvmm PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 
 add_subdirectory(core)
 add_subdirectory(devices)

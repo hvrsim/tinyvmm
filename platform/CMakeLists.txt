@@ -30,12 +30,20 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR "tinyvmm: unsupported target architecture '${CMAKE_SYSTEM_PROCESSOR}'")
     endif()
 elseif (WIN32)
-    # Windows host backend (WHPX) plus the Windows host services (VirtualAlloc
-    # memory, console HANDLE I/O, IO Ring file backend, a Winsock host-socket
-    # reactor for the userspace network engine, and a wintun/kernel network
-    # backend) slot in here, e.g. under platform/whp/, platform/win/, and
-    # platform/net/.
-    message(FATAL_ERROR "tinyvmm: the Windows host backend is not implemented yet (see platform/ seams)")
+    if (NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|x64|X64)$")
+        message(FATAL_ERROR "tinyvmm: the Windows WHPX backend currently supports x86-64 only")
+    endif()
+
+    target_sources(tinyvmm PRIVATE
+        whp/WhpHypervisor.cpp
+        whp/WhpVcpu.cpp
+        win/ConsoleHost.cpp
+        win/ConsoleStream.cpp
+        win/GuestMemory.cpp
+        win/FileBlockDevice.cpp
+        win/HostSocket.cpp
+        win/TapNetworkBackend.cpp)
+    target_link_libraries(tinyvmm PRIVATE WinHvPlatform WinHvEmulation ws2_32)
 else()
     message(FATAL_ERROR "tinyvmm: no host backend for ${CMAKE_SYSTEM_NAME}; implement one under platform/")
 endif()

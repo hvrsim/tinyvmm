@@ -1,10 +1,14 @@
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace tinyvmm {
@@ -38,6 +42,13 @@ public:
 private:
     ConsoleStream(int outputFd, bool ownsOutput, int inputFd, bool ownsInput, std::string name);
 
+#if defined(_WIN32)
+    void startOutputThread();
+    void stopOutputThread();
+    void runOutputThread();
+    void writeImmediate(std::span<const std::uint8_t> bytes);
+#endif
+
     int m_outputFd { -1 };
     int m_inputFd { -1 };
     bool m_ownsOutput { false };
@@ -45,6 +56,21 @@ private:
     bool m_inputClosed { false };
     bool m_inputIsTerminal { false };
     std::string m_name;
+
+#if defined(_WIN32)
+    void* m_outputHandle { nullptr };
+    void* m_inputHandle { nullptr };
+    bool m_outputIsTerminal { false };
+    bool m_outputModeChanged { false };
+    std::uint32_t m_originalOutputMode { 0 };
+    bool m_asyncOutput { false };
+    std::mutex m_outputMutex;
+    std::condition_variable m_outputReady;
+    std::vector<std::uint8_t> m_pendingOutput;
+    std::thread m_outputThread;
+    std::atomic_bool m_outputStop { false };
+    std::atomic_bool m_outputFailed { false };
+#endif
 };
 
 // Hands out host streams for guest consoles while rejecting duplicate

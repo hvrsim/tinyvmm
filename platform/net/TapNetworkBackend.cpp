@@ -92,6 +92,7 @@ namespace {
 
         [[nodiscard]] NetworkNativeHandle pollHandle() const override { return m_fd; }
         [[nodiscard]] bool supportsKernelOffload() const override { return true; }
+        [[nodiscard]] bool supportsVirtioNetOffloads() const override { return true; }
 
         void waitReadable(int timeoutMilliseconds) override
         {

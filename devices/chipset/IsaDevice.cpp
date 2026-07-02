@@ -25,6 +25,7 @@ namespace {
     constexpr std::int64_t MicrosPerSecond = 1'000'000;
 
     constexpr std::uint8_t I8042ResetCommand = 0xfe; // Pulse the CPU reset line.
+    constexpr std::uint64_t AcpiPmTimerFrequency = 3'579'545;
 
 } // namespace
 
@@ -57,7 +58,7 @@ IsaDevice::IsaDevice(std::uint64_t ramBytes)
     m_staged = hostTime();
 }
 
-std::uint32_t IsaDevice::ioRead(std::uint16_t port, std::uint8_t)
+std::uint32_t IsaDevice::ioRead(std::uint16_t port, std::uint8_t size)
 {
     switch (port) {
     case RtcDataPort: {
@@ -66,7 +67,16 @@ std::uint32_t IsaDevice::ioRead(std::uint16_t port, std::uint8_t)
     }
     case RtcIndexPort:
         return 0xff; // The RTC index port is write-only.
+    case PicMasterDataPort:
+        return m_picMasterMask;
+    case PicSlaveDataPort:
+        return m_picSlaveMask;
+    case PicMasterCommandPort:
+    case PicSlaveCommandPort:
+        return 0;
     default:
+        if (port >= AcpiPmTimerPort && port <= AcpiPmTimerLastPort)
+            return readAcpiPmTimer(port, size);
         return 0; // The i8042 command port and debug-exit port read as zero.
     }
 }
@@ -85,6 +95,15 @@ void IsaDevice::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t val
         rtcWrite(static_cast<std::uint8_t>(value & 0xff));
         return;
     }
+    case PicMasterDataPort:
+        m_picMasterMask = static_cast<std::uint8_t>(value);
+        return;
+    case PicSlaveDataPort:
+        m_picSlaveMask = static_cast<std::uint8_t>(value);
+        return;
+    case PicMasterCommandPort:
+    case PicSlaveCommandPort:
+        return;
     case DebugExitPort:
         throw GuestExitRequested { value };
     case AcpiPmSleepControlPort:
@@ -108,6 +127,21 @@ void IsaDevice::ioWrite(std::uint16_t port, std::uint8_t size, std::uint32_t val
     default:
         return;
     }
+}
+
+std::uint32_t IsaDevice::readAcpiPmTimer(std::uint16_t port, std::uint8_t size) const
+{
+    namespace ch = std::chrono;
+    const auto elapsed = ch::steady_clock::now() - m_pmTimerStart;
+    const auto seconds = ch::duration_cast<ch::seconds>(elapsed);
+    const auto nanos = ch::duration_cast<ch::nanoseconds>(elapsed - seconds);
+    const std::uint64_t ticks = static_cast<std::uint64_t>(seconds.count()) * AcpiPmTimerFrequency
+        + static_cast<std::uint64_t>(nanos.count()) * AcpiPmTimerFrequency / 1'000'000'000ull;
+    const std::uint32_t value = static_cast<std::uint32_t>(ticks);
+    const std::uint8_t shift = static_cast<std::uint8_t>((port - AcpiPmTimerPort) * 8);
+    if (size >= sizeof(std::uint32_t))
+        return value >> shift;
+    return (value >> shift) & ((1u << (size * 8)) - 1u);
 }
 
 void IsaDevice::writeWord(std::uint8_t index, std::uint16_t value)

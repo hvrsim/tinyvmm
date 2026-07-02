@@ -32,7 +32,11 @@ public:
 private:
     [[nodiscard]] bool withinCapacity(std::uint64_t offset, std::span<const BlockSegment> segments) const;
 
+#if defined(_WIN32)
+    void* m_handle { nullptr };
+#else
     int m_fd { -1 };
+#endif
     std::uint64_t m_capacityBytes { 0 };
     std::uint32_t m_logicalBlockSize { 512 };
     bool m_readOnly { false };

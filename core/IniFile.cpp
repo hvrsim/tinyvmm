@@ -33,19 +33,36 @@ namespace {
         return out;
     }
 
+    [[nodiscard]] bool isQuotedValueEscape(char value)
+    {
+        switch (value) {
+        case 'n':
+        case 'r':
+        case 't':
+        case '\\':
+        case '"':
+        case '\'':
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    [[nodiscard]] bool quoteEndsLine(std::string_view line, std::size_t quoteIndex)
+    {
+        std::string_view rest = trim(line.substr(quoteIndex + 1));
+        return rest.empty() || rest.front() == '#' || rest.front() == ';';
+    }
+
     [[nodiscard]] std::string_view stripComment(std::string_view line)
     {
         char quote = 0;
-        bool escaped = false;
         for (std::size_t i = 0; i < line.size(); ++i) {
             const char byte = line[i];
             if (quote != 0) {
-                if (escaped) {
-                    escaped = false;
-                    continue;
-                }
-                if (byte == '\\') {
-                    escaped = true;
+                if (byte == '\\' && i + 1 < line.size() && isQuotedValueEscape(line[i + 1])
+                    && (line[i + 1] != quote || !quoteEndsLine(line, i + 1))) {
+                    ++i;
                     continue;
                 }
                 if (byte == quote)
@@ -67,36 +84,39 @@ namespace {
     {
         const char quote = value.front();
         std::string out;
-        bool escaped = false;
         for (std::size_t i = 1; i < value.size(); ++i) {
             const char byte = value[i];
-            if (escaped) {
-                switch (byte) {
+            if (byte == '\\' && i + 1 < value.size()) {
+                if (value[i + 1] == quote && trim(value.substr(i + 2)).empty()) {
+                    out.push_back(byte);
+                    continue;
+                }
+                switch (value[i + 1]) {
                 case 'n':
                     out.push_back('\n');
+                    ++i;
                     break;
                 case 'r':
                     out.push_back('\r');
+                    ++i;
                     break;
                 case 't':
                     out.push_back('\t');
+                    ++i;
                     break;
                 case '\\':
                 case '"':
                 case '\'':
-                    out.push_back(byte);
+                    out.push_back(value[i + 1]);
+                    ++i;
                     break;
                 default:
-                    throw std::runtime_error(std::string(prefix) + "invalid escape sequence");
+                    out.push_back(byte);
+                    break;
                 }
-                escaped = false;
                 continue;
             }
 
-            if (byte == '\\') {
-                escaped = true;
-                continue;
-            }
             if (byte == quote) {
                 if (!trim(value.substr(i + 1)).empty())
                     throw std::runtime_error(std::string(prefix) + "unexpected text after quoted value");

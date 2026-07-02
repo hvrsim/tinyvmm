@@ -1,7 +1,7 @@
 # tinyvmm
 
-A lightweight Linux/KVM hypervisor written in C++20, with a small, clearly
-layered codebase and a host-backend abstraction for future ports.
+A lightweight KVM/WHPX hypervisor written in C++20, with a small, clearly
+layered codebase and host-backend abstractions for Linux and Windows.
 
 ## Status
 
@@ -11,20 +11,20 @@ deliberately minimal, chipset-free substrate:
 - **PVH direct boot** (Xen `hvm_start_info`) — no `fw_cfg`, no legacy BIOS. The
   VMM loads a PVH ELF, builds an e820 map, and enters 32-bit protected mode.
 - **virtio-scsi** and **virtio-net** over modern virtio-pci with **MSI-X**
-  interrupts (injected through KVM), PCI config via legacy I/O ports and **ECAM**,
-  a **16550 serial** console, KVM's in-kernel local APIC plus userspace I/O APIC
-  and PIT emulation, and a debug-exit device. The virtqueues support both the
+  interrupts (injected through KVM or WHPX), PCI config via legacy I/O ports and
+  **ECAM**, a **16550 serial** console, KVM's in-kernel irqchip or tinyvmm's
+  userspace I/O APIC for WHPX legacy IRQs, and a debug-exit device. The virtqueues support both the
   **split** and **packed** layouts with `INDIRECT_DESC`, `EVENT_IDX`, `IN_ORDER`,
   `RING_RESET`, and `NOTIFICATION_DATA`.
 - A **queue-per-core** virtio transport (one request virtqueue per guest CPU,
   serviced in parallel) feeding a **multithreaded block storage layer**
   (`core/block`): disk transfers are dispatched to a thread pool and run off the
   vCPU threads, across all cores at once, straight in and out of guest memory.
-- Two interchangeable **virtio-net** backends behind one seam: a
+- Two interchangeable **virtio-net** backends behind one seam on Linux: a
   high-performance **multiqueue TAP** device (zero-copy to the kernel) and a
   portable **userspace NAT engine** (`core/net`) that reverse-engineers the
   guest's frames onto ordinary host sockets, so the guest reaches the network
-  with no host configuration.
+  with no host configuration. Windows currently supports the userspace NAT mode.
 
 End to end, it boots a stock Linux PVH kernel that enumerates the virtio-scsi
 HBA, attaches the SCSI disk, and mounts its root filesystem over the serial
@@ -49,7 +49,7 @@ depends on both.
   `chipset/IsaDevice` glue device (MC146818 RTC, i8042 reset, and isa-debug-exit),
   `pci/PciHostBridge`, and
   `virtio/VirtioPciDevice`/`VirtQueue`/`VirtioScsi`/`VirtioNet`.
-- `platform/` — the Linux/KVM backend plus every OS-/arch-specific service the
+- `platform/` — the Linux/KVM and Windows/WHPX backends plus every OS-/arch-specific service the
   engine builds on: the hypervisor (`Hypervisor`, `Vcpu`, `GuestIoDispatcher`,
   `MsiController`/`LegacyInterruptController`, `MemoryRegion`), guest memory
   (`GuestMemory`), console I/O (`Console`/`ConsoleStream`/`ConsoleHost`), logging,
@@ -67,8 +67,9 @@ cmake --build build -j
 ./build/tinyvmm --help
 ```
 
-Requirements: Linux, a C++20 compiler (tested with g++ 15), CMake >= 3.20, and
-access to `/dev/kvm` (membership of the `kvm` group).
+Requirements: a C++20 compiler (tested with g++ 15 on Linux), CMake >= 3.20,
+and a host accelerator: `/dev/kvm` access on Linux (membership of the `kvm`
+group) or Windows Hypervisor Platform enabled on x86-64 Windows.
 
 > On WSL, configure the build in a native (ext4) directory rather than under
 > `/mnt/...`, which can reject CMake's setup with `Operation not permitted`.
@@ -212,6 +213,15 @@ control queue, so receive and transmit scale across cores.
   ARP and DHCP (leasing the guest `10.0.2.15` behind gateway `10.0.2.2`), replies
   to gateway pings, and NATs UDP and TCP. `dns = "a.b.c.d"` overrides the DNS
   server handed to the guest (default `8.8.8.8`).
+
+  Some live installers, including Alpine, leave the NIC administratively down.
+  Bring it up inside the guest before testing networking:
+
+  ```sh
+  ip link set lo up
+  ip link set eth0 up
+  udhcpc -i eth0
+  ```
 
 `mac-address = "xx:xx:xx:xx:xx:xx"` overrides the guest NIC's default MAC in
 either mode. `[logging]` accepts `enabled`, `output`, and `level` (`info`,

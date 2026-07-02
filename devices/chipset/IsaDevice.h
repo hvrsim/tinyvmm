@@ -3,6 +3,7 @@
 #include "core/Device.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 
@@ -32,6 +33,10 @@ public:
     static constexpr std::uint16_t RtcDataPort = 0x71;
     static constexpr std::uint16_t I8042CommandPort = 0x64;
     static constexpr std::uint16_t DebugExitPort = 0x501;
+    static constexpr std::uint16_t PicMasterCommandPort = 0x20;
+    static constexpr std::uint16_t PicMasterDataPort = 0x21;
+    static constexpr std::uint16_t PicSlaveCommandPort = 0xa0;
+    static constexpr std::uint16_t PicSlaveDataPort = 0xa1;
 
     explicit IsaDevice(std::uint64_t ramBytes);
 
@@ -90,10 +95,14 @@ private:
 
     [[nodiscard]] std::uint8_t rtcRead() const;
     void rtcWrite(std::uint8_t value);
+    [[nodiscard]] std::uint32_t readAcpiPmTimer(std::uint16_t port, std::uint8_t size) const;
 
     std::array<std::uint8_t, 128> m_registers {};
     mutable std::mutex m_rtcMutex;
+    std::chrono::steady_clock::time_point m_pmTimerStart { std::chrono::steady_clock::now() };
     std::uint8_t m_index { 0 };
+    std::uint8_t m_picMasterMask { 0xff };
+    std::uint8_t m_picSlaveMask { 0xff };
     std::int64_t m_timeOffsetSeconds { 0 }; // guest time = host time + offset.
     DateTime m_staged {}; // edited while the clock is halted via the SET bit.
 };

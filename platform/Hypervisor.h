@@ -38,6 +38,6 @@ public:
 };
 
 // Defined by platform/Backend.cpp. Throws std::exception on failure.
-[[nodiscard]] std::unique_ptr<Hypervisor> createHostHypervisor();
+[[nodiscard]] std::unique_ptr<Hypervisor> createHostHypervisor(std::uint32_t cpuCount);
 
 } // namespace tinyvmm

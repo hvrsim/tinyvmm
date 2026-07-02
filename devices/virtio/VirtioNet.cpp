@@ -61,19 +61,29 @@ namespace {
     constexpr std::uint8_t CtrlGuestOffloadsSet = 0;
     constexpr std::uint8_t CtrlMqVqPairsSet = 0;
 
-    constexpr std::uint64_t DeviceFeatures = FeatureCsum | FeatureGuestCsum
-        | FeatureMac | FeatureGuestTso4 | FeatureGuestTso6 | FeatureGuestEcn
-        | FeatureHostTso4 | FeatureHostTso6 | FeatureHostEcn
-        | FeatureStatus | FeatureCtrlVq | FeatureCtrlRx | FeatureCtrlVlan | FeatureGuestAnnounce
-        | FeatureCtrlMacAddr | FeatureGuestHdrLen;
+    constexpr std::uint64_t BaseDeviceFeatures = FeatureMac | FeatureStatus | FeatureCtrlVq
+        | FeatureCtrlRx | FeatureCtrlVlan | FeatureGuestAnnounce | FeatureCtrlMacAddr;
+    constexpr std::uint64_t OffloadFeatures = FeatureCsum | FeatureGuestCsum
+        | FeatureGuestTso4 | FeatureGuestTso6 | FeatureGuestEcn
+        | FeatureHostTso4 | FeatureHostTso6 | FeatureHostEcn | FeatureGuestHdrLen;
 
     constexpr std::size_t BaseHeaderSize = 10;
     constexpr std::size_t MergeableHeaderSize = 12;
     constexpr std::size_t ModernHeaderSize = 12;
     constexpr std::uint32_t NetConfigSize = 12;
 
-    VirtioPciDeviceConfig virtioNetConfig(std::uint16_t queuePairs)
+    [[nodiscard]] bool allBackendsSupportOffloads(const std::vector<std::unique_ptr<NetworkBackend>>& backends)
     {
+        return std::ranges::all_of(backends, [](const std::unique_ptr<NetworkBackend>& backend) {
+            return backend && backend->supportsVirtioNetOffloads();
+        });
+    }
+
+    VirtioPciDeviceConfig virtioNetConfig(std::uint16_t queuePairs, const std::vector<std::unique_ptr<NetworkBackend>>& backends)
+    {
+        const std::uint64_t features = BaseDeviceFeatures
+            | (allBackendsSupportOffloads(backends) ? OffloadFeatures : 0)
+            | (queuePairs > 1 ? FeatureMq : 0);
         return {
             .virtioDeviceId = VirtioNet::VirtioDeviceId,
             .classCode = 0x02, // Network controller.
@@ -81,7 +91,7 @@ namespace {
             .programmingInterface = 0x00,
             .queueCount = static_cast<std::uint16_t>(2 * queuePairs + 1),
             .queueSize = VirtioNet::QueueSize,
-            .deviceFeatures = DeviceFeatures | (queuePairs > 1 ? FeatureMq : 0),
+            .deviceFeatures = features,
             .deviceConfigSize = NetConfigSize,
         };
     }
@@ -90,7 +100,7 @@ namespace {
 
 VirtioNet::VirtioNet(std::vector<std::unique_ptr<NetworkBackend>> backends, std::uint16_t queuePairs,
     std::span<std::uint8_t> guestRam, MsiController* msi, std::array<std::uint8_t, 6> mac)
-    : VirtioPciDevice(virtioNetConfig(queuePairs ? queuePairs : 1), guestRam, msi)
+    : VirtioPciDevice(virtioNetConfig(queuePairs ? queuePairs : 1, backends), guestRam, msi)
     , m_queuePairs(queuePairs ? queuePairs : 1)
     , m_mac(mac)
 {

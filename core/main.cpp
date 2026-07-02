@@ -5,6 +5,7 @@
 #include "core/block/BlockPool.h"
 #include "core/net/UserspaceNetwork.h"
 #include "devices/char/Uart16550.h"
+#include "devices/chipset/IoApic.h"
 #include "devices/chipset/IsaDevice.h"
 #include "devices/pci/PciHostBridge.h"
 #include "devices/virtio/VirtioNet.h"
@@ -224,12 +225,32 @@ template <typename T>
 {
     const std::string path(value);
     if (path == "~" || path.starts_with("~/")) {
+#if defined(_WIN32)
+        auto environmentVariable = [](const char* name) {
+            char* buffer = nullptr;
+            std::size_t size = 0;
+            if (_dupenv_s(&buffer, &size, name) != 0 || !buffer)
+                return std::string {};
+            std::string result(buffer);
+            std::free(buffer);
+            return result;
+        };
+        std::string home = environmentVariable("HOME");
+        if (home.empty())
+            home = environmentVariable("USERPROFILE");
+        if (home.empty())
+            throw std::runtime_error("HOME is not set, cannot expand '~'");
+        if (path == "~")
+            return std::filesystem::path(home);
+        return std::filesystem::path(home) / path.substr(2);
+#else
         const char* home = std::getenv("HOME");
         if (!home || home[0] == '\0')
             throw std::runtime_error("HOME is not set, cannot expand '~'");
         if (path == "~")
             return std::filesystem::path(home);
         return std::filesystem::path(home) / path.substr(2);
+#endif
     }
     return std::filesystem::path(path);
 }
@@ -745,6 +766,13 @@ int runVirtualMachine(VmConfig config)
     IsaDevice isaDevice(config.machine.memorySizeBytes);
     PciHostBridge pciHostBridge;
     PciEcamWindow pciEcamWindow(pciHostBridge);
+    std::optional<IoApic> ioApic;
+    LegacyInterruptController* legacyInterrupts = machine.legacyInterruptController();
+    if (!legacyInterrupts && machine.msiController()) {
+        ioApic.emplace(machine.msiController());
+        machine.addMmioDevice(X86IoApicAddress, X86IoApicSize, *ioApic);
+        legacyInterrupts = &*ioApic;
+    }
 
     std::vector<std::unique_ptr<Uart16550>> serialPorts;
     serialPorts.reserve(config.serials.size());
@@ -753,7 +781,7 @@ int runVirtualMachine(VmConfig config)
             continue;
 
         const SerialPortDefinition& port = X86SerialPorts[serialConfig.index];
-        auto serial = std::make_unique<Uart16550>(machine.legacyInterruptController(), port);
+        auto serial = std::make_unique<Uart16550>(legacyInterrupts, port);
         bindConsoleStream(*serial, registry, serialConfig.output);
         machine.addIoDevice(port.base, static_cast<std::uint16_t>(port.base + Uart16550::PortCount - 1), *serial);
         machine.attachConsole(*serial);
@@ -761,7 +789,9 @@ int runVirtualMachine(VmConfig config)
     }
 
     machine.addIoDevice(IsaDevice::DebugExitPort, IsaDevice::DebugExitPort, isaDevice);
-    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmResetPort, isaDevice);
+    machine.addIoDevice(AcpiPmSleepControlPort, AcpiPmTimerLastPort, isaDevice);
+    machine.addIoDevice(IsaDevice::PicMasterCommandPort, IsaDevice::PicMasterDataPort, isaDevice);
+    machine.addIoDevice(IsaDevice::PicSlaveCommandPort, IsaDevice::PicSlaveDataPort, isaDevice);
     machine.addIoDevice(IsaDevice::RtcIndexPort, IsaDevice::RtcDataPort, isaDevice);
     machine.addIoDevice(IsaDevice::I8042CommandPort, IsaDevice::I8042CommandPort, isaDevice);
     machine.addIoDevice(PciHostBridge::ConfigAddressPort, PciHostBridge::LastPort, pciHostBridge);

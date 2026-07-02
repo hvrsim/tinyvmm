@@ -18,12 +18,11 @@ namespace tinyvmm {
 
 namespace {
 
-    constexpr std::uint64_t LocalApicAddress = 0xfee00000;
-    constexpr std::uint64_t IoApicAddress = 0xfec00000;
-
     constexpr std::uint8_t SystemIoAddressSpace = 1;
     constexpr std::uint8_t ByteAccess = 1;
+    constexpr std::uint8_t DwordAccess = 3;
 
+    constexpr std::uint32_t FadtFlagTmrValExt = 1u << 8;
     constexpr std::uint32_t FadtFlagResetRegSup = 1u << 10;
     constexpr std::uint32_t FadtFlagHwReducedAcpi = 1u << 20;
 
@@ -213,16 +212,19 @@ namespace {
         std::uint8_t* f = fadt.data();
 
         AcpiTableHeader header {};
-        fillAcpiHeader(header, "FACP", fadt.size(), 6);
+        fillAcpiHeader(header, "FACP", static_cast<std::uint32_t>(fadt.size()), 6);
         std::memcpy(f, &header, sizeof(header));
 
+        putLeBytes(f + 76, AcpiPmTimerPort, 4); // PM_TMR_BLK.
+        f[91] = 4; // PM_TMR_LEN.
         f[108] = 0x32; // Century register in the MC146818-compatible RTC.
         putLeBytes(f + 109, IapcBootArchLegacyDevices | IapcBootArch8042 | IapcBootArchVgaNotPresent, 2);
-        putLeBytes(f + 112, FadtFlagHwReducedAcpi | FadtFlagResetRegSup, 4);
+        putLeBytes(f + 112, FadtFlagHwReducedAcpi | FadtFlagResetRegSup | FadtFlagTmrValExt, 4);
         writeGas(f + 116, systemIoGas(AcpiPmResetPort, 8, ByteAccess));
         f[128] = AcpiPmResetValue;
         f[131] = 5; // ACPI 6.5 minor version, matching Firecracker's table model.
         putLeBytes(f + 140, dsdtAddress, 8); // X_DSDT.
+        writeGas(f + 208, systemIoGas(AcpiPmTimerPort, 32, DwordAccess)); // X_PM_TMR_BLK.
         writeGas(f + 244, systemIoGas(AcpiPmSleepControlPort, 8, ByteAccess));
         writeGas(f + 256, systemIoGas(AcpiPmSleepStatusPort, 8, ByteAccess));
         std::memcpy(f + 268, "TINYVMM ", 8);
@@ -320,7 +322,7 @@ namespace {
             .length = static_cast<std::uint8_t>(sizeof(AcpiMadtIoApic)),
             .ioApicId = 0,
             .reserved = 0,
-            .ioApicAddress = static_cast<std::uint32_t>(IoApicAddress),
+            .ioApicAddress = static_cast<std::uint32_t>(X86IoApicAddress),
             .gsiBase = 0,
         };
         appendObject(entries, ioApic);
@@ -348,7 +350,7 @@ namespace {
 
         AcpiMadtHeader header {};
         fillAcpiHeader(header.header, "APIC", static_cast<std::uint32_t>(sizeof(header) + entries.size()), 6);
-        header.localApicAddress = static_cast<std::uint32_t>(LocalApicAddress);
+        header.localApicAddress = static_cast<std::uint32_t>(X86LocalApicAddress);
         header.flags = MadtFlagPcatCompat;
 
         std::vector<std::uint8_t> table;
