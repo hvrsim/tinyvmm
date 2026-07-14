@@ -112,6 +112,8 @@ namespace {
     [[nodiscard]] bool buildStreams(const VirtQueueRequest& request, std::span<std::uint8_t> ram,
         std::vector<BlockSegment>& readable, std::vector<BlockSegment>& writable)
     {
+        readable.reserve(request.descriptors.size());
+        writable.reserve(request.descriptors.size());
         for (const VirtQueueDescriptor& descriptor : request.descriptors) {
             if (descriptor.length == 0)
                 continue;
@@ -180,6 +182,7 @@ namespace {
     [[nodiscard]] std::vector<BlockSegment> subStream(std::span<const BlockSegment> segments, std::size_t skip, std::size_t max)
     {
         std::vector<BlockSegment> out;
+        out.reserve(segments.size());
         std::size_t position = 0;
         std::size_t taken = 0;
         for (const BlockSegment& segment : segments) {

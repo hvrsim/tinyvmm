@@ -42,8 +42,6 @@ private:
 
     // A SCSI request whose data transfer is being serviced asynchronously by the
     // BlockPool. The completion finalises the response in the writable buffers and
-    // A SCSI request whose data transfer is being serviced asynchronously by the
-    // BlockPool. The completion finalises the response in the writable buffers and
     // publishes it to the used ring. Only the ring identifiers are kept (not the
     // descriptor list), so the popped request can be reused without allocating.
     struct PendingRequest {
