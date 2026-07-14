@@ -33,6 +33,7 @@ namespace {
     constexpr std::uint64_t PvhMemmapAddress = 0x7000;
     constexpr std::uint64_t PvhCmdlineAddress = 0x20000;
     constexpr std::size_t PvhCmdlineMaxLength = 0x10000;
+    constexpr std::uint64_t PvhBootDataEnd = PvhCmdlineAddress + PvhCmdlineMaxLength;
 
     constexpr std::array<std::uint64_t, 4> CloudHvBootGdt {
         0,
@@ -109,6 +110,12 @@ void Machine::loadPvhKernel(const std::string& path, const std::string& initrdPa
     PvhImage image({ m_kernel->hostData(), m_kernel->size() });
     if (!image.isPvh())
         throw std::runtime_error("image does not expose a PVH entry point: " + path);
+
+    const std::uint64_t requiredLowMemory = commandLine.empty()
+        ? AcpiRegionAddress + AcpiRegionSize
+        : PvhBootDataEnd;
+    if (m_memory.size() < requiredLowMemory)
+        throw std::runtime_error("guest RAM is too small for PVH boot structures");
 
     image.loadInto(m_memory);
 

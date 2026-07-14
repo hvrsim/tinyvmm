@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 
 namespace tinyvmm {
@@ -58,6 +59,17 @@ namespace {
         return true;
     }
 
+    bool readProgramHeader(std::span<const std::uint8_t> bytes, const Elf64Header& header,
+        std::uint16_t index, Elf64ProgramHeader& out)
+    {
+        if (header.phoff > bytes.size())
+            return false;
+        const std::uint64_t relativeOffset = static_cast<std::uint64_t>(index) * header.phentsize;
+        if (relativeOffset > bytes.size() - static_cast<std::size_t>(header.phoff))
+            return false;
+        return readAt(bytes, static_cast<std::size_t>(header.phoff + relativeOffset), out);
+    }
+
     constexpr std::uint64_t alignUp4(std::uint64_t value)
     {
         return (value + 3) & ~std::uint64_t { 3 };
@@ -90,17 +102,18 @@ void PvhImage::parse()
         return;
 
     for (std::uint16_t i = 0; i < header.phnum; ++i) {
-        const std::size_t offset = header.phoff + static_cast<std::size_t>(i) * header.phentsize;
         Elf64ProgramHeader phdr {};
-        if (!readAt(m_elf, offset, phdr))
+        if (!readProgramHeader(m_elf, header, i, phdr))
             return;
         if (phdr.type != ProgramTypeNote)
             continue;
+        if (phdr.offset > m_elf.size() || phdr.filesz > m_elf.size() - phdr.offset)
+            return;
 
         // Scan the note segment for the Xen PVH entry note.
         std::uint64_t cursor = phdr.offset;
         const std::uint64_t end = phdr.offset + phdr.filesz;
-        while (cursor + 12 <= end) {
+        while (cursor <= end && end - cursor >= 12) {
             std::uint32_t nameSize = 0;
             std::uint32_t descSize = 0;
             std::uint32_t noteType = 0;
@@ -109,10 +122,14 @@ void PvhImage::parse()
                 return;
 
             const std::uint64_t nameOffset = cursor + 12;
-            const std::uint64_t descOffset = nameOffset + alignUp4(nameSize);
-            const std::uint64_t nextNote = descOffset + alignUp4(descSize);
-            if (nextNote > end)
+            const std::uint64_t paddedNameSize = alignUp4(nameSize);
+            if (paddedNameSize > end - nameOffset)
                 return;
+            const std::uint64_t descOffset = nameOffset + paddedNameSize;
+            const std::uint64_t paddedDescSize = alignUp4(descSize);
+            if (paddedDescSize > end - descOffset)
+                return;
+            const std::uint64_t nextNote = descOffset + paddedDescSize;
 
             const bool isXen = nameSize == 4
                 && std::memcmp(m_elf.data() + nameOffset, "Xen", 4) == 0;
@@ -135,18 +152,17 @@ void PvhImage::loadInto(GuestMemory& memory) const
 
     std::uint8_t* ram = memory.hostData();
     const std::size_t ramSize = memory.size();
-
     for (std::uint16_t i = 0; i < header.phnum; ++i) {
-        const std::size_t offset = header.phoff + static_cast<std::size_t>(i) * header.phentsize;
         Elf64ProgramHeader phdr {};
-        if (!readAt(m_elf, offset, phdr))
+        if (!readProgramHeader(m_elf, header, i, phdr))
             throw std::runtime_error("truncated PVH ELF program header");
         if (phdr.type != ProgramTypeLoad || phdr.memsz == 0)
             continue;
 
         if (phdr.paddr > ramSize || phdr.memsz > ramSize - phdr.paddr)
             throw std::out_of_range("PVH segment does not fit in guest RAM");
-        if (phdr.filesz > phdr.memsz || phdr.offset + phdr.filesz > m_elf.size())
+        if (phdr.filesz > phdr.memsz || phdr.offset > m_elf.size()
+            || phdr.filesz > m_elf.size() - phdr.offset)
             throw std::runtime_error("malformed PVH ELF segment");
 
         std::memcpy(ram + phdr.paddr, m_elf.data() + phdr.offset, phdr.filesz);
@@ -164,12 +180,13 @@ std::uint64_t PvhImage::highestLoadAddress() const
 
     std::uint64_t end = 0;
     for (std::uint16_t i = 0; i < header.phnum; ++i) {
-        const std::size_t offset = header.phoff + static_cast<std::size_t>(i) * header.phentsize;
         Elf64ProgramHeader phdr {};
-        if (!readAt(m_elf, offset, phdr))
+        if (!readProgramHeader(m_elf, header, i, phdr))
             break;
         if (phdr.type != ProgramTypeLoad || phdr.memsz == 0)
             continue;
+        if (phdr.paddr > std::numeric_limits<std::uint64_t>::max() - phdr.memsz)
+            return std::numeric_limits<std::uint64_t>::max();
         end = std::max(end, phdr.paddr + phdr.memsz);
     }
     return end;
