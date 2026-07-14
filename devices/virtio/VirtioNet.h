@@ -2,7 +2,7 @@
 
 #include "devices/virtio/VirtioPciDevice.h"
 #include "platform/NetworkBackend.h"
-#include "platform/net/VhostNet.h"
+#include "platform/VhostNet.h"
 
 #include <array>
 #include <atomic>

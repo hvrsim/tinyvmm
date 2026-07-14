@@ -42,7 +42,7 @@ public:
     [[nodiscard]] virtual std::unique_ptr<Vcpu> createVcpu(std::uint32_t id, GuestIoDispatcher& io, const VcpuConfig& config) = 0;
 };
 
-// Defined by platform/Backend.cpp. Throws std::exception on failure.
+// Defined by the native backend selected in platform/CMakeLists.txt.
 [[nodiscard]] std::unique_ptr<Hypervisor> createHostHypervisor(std::uint32_t cpuCount);
 
 } // namespace tinyvmm

@@ -1,6 +1,6 @@
-#include "platform/whp/WhpVcpu.h"
+#include "platform/windows/WhpVcpu.h"
 
-#include "platform/whp/WhpHypervisor.h"
+#include "platform/windows/WhpHypervisor.h"
 
 #include <algorithm>
 #include <array>
@@ -10,7 +10,7 @@
 #include <string>
 
 #if !defined(_M_X64) && !defined(__x86_64__)
-#error "platform/whp/WhpVcpu.cpp implements the x86-64 WHPX vCPU"
+#error "platform/windows/WhpVcpu.cpp implements the x86-64 WHPX vCPU"
 #endif
 
 namespace tinyvmm {
@@ -372,10 +372,13 @@ void WhpVcpu::handleCpuid(const WHV_X64_CPUID_ACCESS_CONTEXT& cpuid, const WHV_V
 HRESULT WhpVcpu::emulateIo(WHV_EMULATOR_IO_ACCESS_INFO& access)
 {
     try {
+        if (access.AccessSize != 1 && access.AccessSize != 2 && access.AccessSize != 4)
+            return E_INVALIDARG;
+        const std::uint8_t size = static_cast<std::uint8_t>(access.AccessSize);
         if (access.Direction != 0) {
-            m_io.ioWrite(access.Port, access.AccessSize, access.Data);
+            m_io.ioWrite(access.Port, size, access.Data);
         } else {
-            access.Data = m_io.ioRead(access.Port, access.AccessSize);
+            access.Data = m_io.ioRead(access.Port, size);
         }
         return S_OK;
     } catch (...) {

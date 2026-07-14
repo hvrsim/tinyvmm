@@ -2,7 +2,7 @@
 
 #include "devices/virtio/VirtioFeatures.h"
 #include "platform/Logging.h"
-#include "platform/net/VhostNet.h"
+#include "platform/VhostNet.h"
 
 #include <algorithm>
 #include <array>
@@ -350,6 +350,7 @@ void VirtioNet::dropVhostOffload()
 void VirtioNet::buildWritableSegments(const VirtQueueRequest& request, std::vector<NetSegment>& segments) const
 {
     segments.clear();
+    segments.reserve(request.descriptors.size());
     const std::span<std::uint8_t> ram = guestRam();
     for (const VirtQueueDescriptor& descriptor : request.descriptors) {
         if (!descriptor.isWritable() || descriptor.length == 0)

@@ -5,8 +5,8 @@
 #include "core/net/NetworkFlow.h"
 #include "core/net/TcpNatConnection.h"
 #include "core/net/VirtioNetHeader.h"
+#include "platform/HostSocket.h"
 #include "platform/Logging.h"
-#include "platform/net/HostSocket.h"
 
 #include <algorithm>
 #include <array>

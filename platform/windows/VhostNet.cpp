@@ -1,4 +1,4 @@
-#include "platform/net/VhostNet.h"
+#include "platform/VhostNet.h"
 
 namespace tinyvmm {
 

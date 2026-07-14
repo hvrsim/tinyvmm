@@ -1,4 +1,4 @@
-#include "platform/block/FileBlockDevice.h"
+#include "platform/windows/FileBlockDevice.h"
 
 #include "platform/Logging.h"
 
@@ -49,6 +49,11 @@ namespace {
 
     [[nodiscard]] bool transferOne(HANDLE handle, std::uint64_t offset, std::uint8_t* data, std::size_t size, bool writing)
     {
+        HANDLE event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!event)
+            return false;
+
+        bool success = true;
         std::size_t done = 0;
         while (done < size) {
             const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(
@@ -57,9 +62,11 @@ namespace {
             const std::uint64_t position = offset + done;
             overlapped.Offset = static_cast<DWORD>(position);
             overlapped.OffsetHigh = static_cast<DWORD>(position >> 32);
-            overlapped.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (!overlapped.hEvent)
-                return false;
+            overlapped.hEvent = event;
+            if (!::ResetEvent(event)) {
+                success = false;
+                break;
+            }
 
             DWORD moved = 0;
             const BOOL ok = writing
@@ -68,20 +75,22 @@ namespace {
             if (!ok) {
                 const DWORD error = ::GetLastError();
                 if (error != ERROR_IO_PENDING) {
-                    ::CloseHandle(overlapped.hEvent);
-                    return false;
+                    success = false;
+                    break;
                 }
                 if (!::GetOverlappedResult(handle, &overlapped, &moved, TRUE)) {
-                    ::CloseHandle(overlapped.hEvent);
-                    return false;
+                    success = false;
+                    break;
                 }
             }
-            ::CloseHandle(overlapped.hEvent);
-            if (moved == 0)
-                return false;
+            if (moved == 0) {
+                success = false;
+                break;
+            }
             done += moved;
         }
-        return true;
+        ::CloseHandle(event);
+        return success;
     }
 
     [[nodiscard]] bool transfer(HANDLE handle, std::uint64_t offset, std::span<const BlockSegment> segments, bool writing)

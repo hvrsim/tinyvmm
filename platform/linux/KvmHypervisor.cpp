@@ -1,9 +1,9 @@
-#include "platform/kvm/KvmHypervisor.h"
+#include "platform/linux/KvmHypervisor.h"
 
 #include "platform/Logging.h"
 #include "platform/MemoryRegion.h"
-#include "platform/kvm/KvmVcpu.h"
 #include "platform/linux/IoUring.h"
+#include "platform/linux/KvmVcpu.h"
 
 #include <fcntl.h>
 #include <linux/kvm.h>
@@ -24,7 +24,7 @@
 // CPUID programming and the in-kernel i8259/IOAPIC + PIT interrupt controller
 // set up here are x86-64 specific; an AArch64 host would use a GICv3 instead.
 #if !defined(__x86_64__)
-#error "platform/kvm/KvmHypervisor.cpp implements the x86-64 KVM backend; no AArch64 backend yet"
+#error "platform/linux/KvmHypervisor.cpp implements the x86-64 KVM backend; no AArch64 backend yet"
 #endif
 
 namespace tinyvmm {
@@ -150,6 +150,12 @@ std::unique_ptr<Hypervisor> KvmHypervisor::create()
     }
 
     return std::unique_ptr<Hypervisor>(new KvmHypervisor(kvmFd, vmFd, static_cast<std::size_t>(mmapSize)));
+}
+
+std::unique_ptr<Hypervisor> createHostHypervisor(std::uint32_t cpuCount)
+{
+    static_cast<void>(cpuCount);
+    return KvmHypervisor::create();
 }
 
 KvmHypervisor::KvmHypervisor(int kvmFd, int vmFd, std::size_t vcpuMmapSize)

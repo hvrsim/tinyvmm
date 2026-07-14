@@ -1,4 +1,4 @@
-#include "platform/net/TapNetworkBackend.h"
+#include "platform/TapNetworkBackend.h"
 
 #include "platform/Logging.h"
 #include "platform/linux/IoUring.h"
@@ -175,7 +175,10 @@ namespace {
             }
             if (m_wakeFd >= 0) {
                 const std::uint64_t one = 1;
-                static_cast<void>(::write(m_wakeFd, &one, sizeof(one)));
+                ssize_t result = 0;
+                do {
+                    result = ::write(m_wakeFd, &one, sizeof(one));
+                } while (result < 0 && errno == EINTR);
             }
             if (m_fd >= 0) {
                 ::close(m_fd);

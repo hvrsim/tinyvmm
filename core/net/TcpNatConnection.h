@@ -2,7 +2,7 @@
 
 #include "core/net/NetworkFlow.h"
 #include "core/net/NetworkProtocols.h"
-#include "platform/net/HostSocket.h"
+#include "platform/HostSocket.h"
 
 #include <chrono>
 #include <cstdint>

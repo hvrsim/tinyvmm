@@ -1,7 +1,7 @@
-#include "platform/whp/WhpHypervisor.h"
+#include "platform/windows/WhpHypervisor.h"
 
 #include "platform/MemoryRegion.h"
-#include "platform/whp/WhpVcpu.h"
+#include "platform/windows/WhpVcpu.h"
 
 #include <algorithm>
 #include <chrono>
@@ -9,7 +9,7 @@
 #include <stdexcept>
 
 #if !defined(_M_X64) && !defined(__x86_64__)
-#error "platform/whp/WhpHypervisor.cpp implements the x86-64 WHPX backend"
+#error "platform/windows/WhpHypervisor.cpp implements the x86-64 WHPX backend"
 #endif
 
 namespace tinyvmm {
@@ -144,6 +144,11 @@ std::unique_ptr<Hypervisor> WhpHypervisor::create(std::uint32_t cpuCount)
     }
 
     return std::unique_ptr<Hypervisor>(new WhpHypervisor(partition, cpuCount));
+}
+
+std::unique_ptr<Hypervisor> createHostHypervisor(std::uint32_t cpuCount)
+{
+    return WhpHypervisor::create(cpuCount);
 }
 
 WhpHypervisor::WhpHypervisor(WHV_PARTITION_HANDLE partition, std::uint32_t cpuCount)

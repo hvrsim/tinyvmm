@@ -15,7 +15,7 @@
 #include "platform/ConsoleStream.h"
 #include "platform/Logging.h"
 #include "platform/NetworkBackend.h"
-#include "platform/net/TapNetworkBackend.h"
+#include "platform/TapNetworkBackend.h"
 
 #include <algorithm>
 #include <array>

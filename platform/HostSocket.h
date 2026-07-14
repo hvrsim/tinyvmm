@@ -7,10 +7,9 @@
 
 // The host-transport seam for the userspace network engine. The engine in
 // core/net/ reverse-engineers guest frames into flows and drives them entirely
-// through these interfaces, so it never touches an OS socket API directly. The
-// POSIX implementation (HostSocket.cpp) backs them with BSD sockets + epoll
-// today; a Windows port supplies a Winsock/IOCP implementation of the same
-// interfaces without the engine changing. All addresses are host byte order.
+// through these interfaces, so it never touches an OS socket API directly.
+// Linux uses BSD sockets + epoll and Windows uses Winsock behind the same
+// interfaces. All addresses are host byte order.
 
 namespace tinyvmm {
 
@@ -126,8 +125,8 @@ protected:
     HostSocketReactor() = default;
 };
 
-// Creates the host's socket reactor. This is the network-transport seam a Windows
-// port implements alongside the POSIX one (guarded in platform/CMakeLists.txt).
+// Creates the host's socket reactor. The selected native backend provides the
+// implementation.
 [[nodiscard]] std::unique_ptr<HostSocketReactor> createHostSocketReactor();
 
 } // namespace tinyvmm

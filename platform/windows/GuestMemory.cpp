@@ -125,7 +125,6 @@ MappedFile::MappedFile(MappedFile&& other) noexcept
     : m_path(std::move(other.m_path))
     , m_hostData(std::exchange(other.m_hostData, nullptr))
     , m_size(std::exchange(other.m_size, 0))
-    , m_fileHandle(std::exchange(other.m_fileHandle, nullptr))
     , m_mappingHandle(std::exchange(other.m_mappingHandle, nullptr))
 {
 }
@@ -137,7 +136,6 @@ MappedFile& MappedFile::operator=(MappedFile&& other) noexcept
         m_path = std::move(other.m_path);
         m_hostData = std::exchange(other.m_hostData, nullptr);
         m_size = std::exchange(other.m_size, 0);
-        m_fileHandle = std::exchange(other.m_fileHandle, nullptr);
         m_mappingHandle = std::exchange(other.m_mappingHandle, nullptr);
     }
     return *this;
@@ -152,10 +150,6 @@ void MappedFile::release() noexcept
     if (m_mappingHandle) {
         ::CloseHandle(static_cast<HANDLE>(m_mappingHandle));
         m_mappingHandle = nullptr;
-    }
-    if (m_fileHandle) {
-        ::CloseHandle(static_cast<HANDLE>(m_fileHandle));
-        m_fileHandle = nullptr;
     }
 }
 

@@ -60,7 +60,6 @@ private:
     std::string m_path;
     std::uint8_t* m_hostData { nullptr };
     std::size_t m_size { 0 };
-    void* m_fileHandle { nullptr };
     void* m_mappingHandle { nullptr };
 };
 

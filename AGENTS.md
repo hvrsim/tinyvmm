@@ -30,7 +30,7 @@ code in the folder that matches its responsibility — do not blur the boundarie
 |-------------|-------------------------------------------------------------|----------|
 | `core/`     | The host- and CPU-architecture-agnostic hypervisor engine and device model; owns the device bus, PCI model, ACPI/PVH, and the block pool | `core/main.cpp`, `core/Machine.cpp`, `core/DeviceBus.cpp`, `core/Device.h` |
 | `devices/`  | Device emulation (concrete `IoDevice`/`MmioDevice` implementations); OS-agnostic | `devices/char/Uart16550.cpp`, `devices/virtio/VirtioScsi.cpp` |
-| `platform/` | Host backends and every OS-/arch-specific service, behind interfaces & factories `core/` builds on: hypervisor, guest memory, console I/O, logging, block and network backends | `platform/kvm/KvmVcpu.cpp`, `platform/whp/WhpVcpu.cpp`, `platform/BlockBackend.h`, `platform/NetworkBackend.h` |
+| `platform/` | Portable host interfaces at the root and complete native backends under one OS directory, including the hypervisor API implementation, memory, console, block, sockets, and networking | `platform/linux/KvmVcpu.cpp`, `platform/windows/WhpVcpu.cpp`, `platform/BlockBackend.h`, `platform/NetworkBackend.h` |
 
 Architectural rules:
 
@@ -50,11 +50,10 @@ Architectural rules:
 - **Host- and CPU-specifics live only in `platform/`.** `core/` and `devices/`
   must never call an OS syscall/`ioctl` or use a CPU-architecture-specific
   facility directly; wrap it behind a `platform/` interface or factory instead.
-  The host backend is selected once in
-  `platform/Backend.cpp::createHostHypervisor()` (guarded by `__linux__` /
-  `_WIN32`); `platform/CMakeLists.txt` compiles the matching OS sources and,
-  within each OS, the CPU-arch-specific vCPU sources (x86-64 today). An unsupported
-  OS or architecture is a build-time error, so a port is purely additive.
+  `platform/CMakeLists.txt` selects exactly one complete native backend under
+  `platform/<os>/`. That backend defines `createHostHypervisor()` and implements
+  every host service, so OS code and its native hypervisor API cannot drift into
+  separate peer layers. An unsupported OS or architecture is a build-time error.
 - **Includes are quoted and rooted at the repository.** Write
   `#include "core/Machine.h"`, never relative `../` paths.
 
@@ -142,16 +141,16 @@ fits already in the codebase:
 3. Register it in `core/main.cpp` with `machine.addIoDevice(first, last, device)`.
 
 **Add a platform (host) backend:**
-1. Implement the `platform/` `Hypervisor` and `Vcpu` interfaces under
-   `platform/<name>/`, driving guest port-I/O and MMIO through the
+1. Add one complete native backend under `platform/<os>/`, implementing the
+   `Hypervisor` and `Vcpu` interfaces and driving guest port-I/O and MMIO through the
    `GuestIoDispatcher&` handed to `createVcpu` (never reach into `core/`).
 2. Provide the OS's implementations of the host-service seams: `GuestMemory`
    (RAM + read-only file mapping), the `Console`/`ConsoleStream`/`ConsoleHost`
    host I/O, `createBlockDevice` (`platform/BlockBackend.h`), and
    `createNetworkBackends` (`platform/NetworkBackend.h`).
-3. Wire selection into `platform/Backend.cpp` behind the right OS macro and add
-   the sources to `platform/CMakeLists.txt` under the matching branch. Keep all
-   OS-specific headers and calls inside `platform/`.
+3. Define `createHostHypervisor()` in that native backend and add its sources to
+   the matching branch in `platform/CMakeLists.txt`. Keep all OS-specific headers
+   and calls inside `platform/<os>/`.
 
 **Add an accelerated block backend — e.g. Linux io_uring or Windows IO Ring:**
 - Implement `BlockDevice` (`platform/BlockDevice.h`) with the new backend and
@@ -175,7 +174,7 @@ Use a single subject line, with **no body paragraph and no trailers**:
 ```
 
 - `<subsystem>` is the area touched: `core`, `devices`, `platform`, `build`,
-  `docs`, or a more specific path like `platform/kvm`.
+  `docs`, or a more specific path like `platform/linux`.
 - The subject is one concise sentence, lowercase after the colon, no trailing
   period.
 - Do not add a body, bullet points, or any `Co-authored-by`/other trailer.
@@ -184,7 +183,7 @@ Use a single subject line, with **no body paragraph and no trailers**:
 Example:
 
 ```
-platform/kvm: dispatch trapped port I/O to the device bus
+platform/linux: dispatch trapped port I/O to the device bus
 ```
 
 ## Definition of done

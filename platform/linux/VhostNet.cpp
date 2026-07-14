@@ -1,6 +1,5 @@
-#include "platform/net/VhostNet.h"
+#include "platform/VhostNet.h"
 
-#include "devices/virtio/VirtioFeatures.h"
 #include "platform/EventNotifier.h"
 
 #include <algorithm>
@@ -28,6 +27,10 @@ namespace {
     constexpr std::uint64_t SplitAvailableHeaderSize = 6;
     constexpr std::uint64_t SplitUsedHeaderSize = 6;
     constexpr std::uint64_t SplitUsedElementSize = 8;
+    constexpr std::uint64_t VirtioFeatureVersion1 = std::uint64_t { 1 } << 32;
+    constexpr std::uint64_t VirtioFeatureRingPacked = std::uint64_t { 1 } << 34;
+    constexpr std::uint64_t VirtioFeatureNotificationData = std::uint64_t { 1 } << 38;
+    constexpr std::uint64_t VirtioFeatureRingReset = std::uint64_t { 1 } << 40;
 
     [[noreturn]] void throwErrno(const char* what)
     {
@@ -113,7 +116,7 @@ namespace {
         {
             if (!config.events || config.queues.empty())
                 throw std::runtime_error("vhost-net requires eventfd support and at least one queue");
-            if ((config.features & VirtioFeature::RingPacked) != 0)
+            if ((config.features & VirtioFeatureRingPacked) != 0)
                 throw std::runtime_error("vhost-net packed ring offload is not wired");
 
             UniqueFd fd(::open("/dev/vhost-net", O_RDWR | O_CLOEXEC));
@@ -172,9 +175,9 @@ namespace {
         {
             std::uint64_t supported = 0;
             checkedIoctl(fd, VHOST_GET_FEATURES, &supported, "VHOST_GET_FEATURES");
-            constexpr std::uint64_t TinyvmmHandledTransportFeatures = VirtioFeature::NotificationData | VirtioFeature::RingReset;
+            constexpr std::uint64_t TinyvmmHandledTransportFeatures = VirtioFeatureNotificationData | VirtioFeatureRingReset;
             if ((requested & ~(supported | TinyvmmHandledTransportFeatures)) != 0
-                || (requested & VirtioFeature::Version1) == 0)
+                || (requested & VirtioFeatureVersion1) == 0)
                 throw std::runtime_error("vhost-net does not support the negotiated virtio-net features");
             const std::uint64_t features = requested & supported;
             checkedIoctl(fd, VHOST_SET_FEATURES, const_cast<std::uint64_t*>(&features), "VHOST_SET_FEATURES");

@@ -1,8 +1,8 @@
-#include "platform/block/IoUringBlockDevice.h"
+#include "platform/linux/IoUringBlockDevice.h"
 
 #include "platform/BlockBackend.h"
 #include "platform/Logging.h"
-#include "platform/block/FileBlockDevice.h"
+#include "platform/linux/FileBlockDevice.h"
 #include "platform/linux/IoUring.h"
 
 #include <algorithm>
