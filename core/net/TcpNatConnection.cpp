@@ -172,15 +172,19 @@ void TcpNatConnection::acceptGuestData(std::span<const std::uint8_t> payload)
 
 void TcpNatConnection::appendToHost(std::span<const std::uint8_t> payload)
 {
-    // Compact any already-sent prefix before growing the buffer. This buffer is
-    // only touched when the host socket is write-blocked (off the fast path), so
-    // its growth never charges the steady-state data path.
-    if (m_toHostConsumed > 0) {
+    const std::size_t buffered = pendingToHost().size();
+    const std::size_t room = HostSendBufferCap > buffered ? HostSendBufferCap - buffered : 0;
+    const std::size_t take = std::min(room, payload.size());
+    if (take == 0)
+        return;
+
+    // Keep a consumed prefix so partial drains do not memmove the remaining
+    // bytes on every append. Compact only after at least half the storage is
+    // dead, which amortizes the copy while bounding retained storage.
+    if (m_toHostConsumed >= buffered && m_toHostConsumed > 0) {
         m_toHost.erase(m_toHost.begin(), m_toHost.begin() + static_cast<std::ptrdiff_t>(m_toHostConsumed));
         m_toHostConsumed = 0;
     }
-    const std::size_t room = HostSendBufferCap > m_toHost.size() ? HostSendBufferCap - m_toHost.size() : 0;
-    const std::size_t take = std::min(room, payload.size());
     m_toHost.insert(m_toHost.end(), payload.begin(), payload.begin() + static_cast<std::ptrdiff_t>(take));
 }
 
