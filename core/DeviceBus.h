@@ -18,8 +18,10 @@ class MmioDevice;
 // ever depending on core directly.
 //
 // Devices are registered up front; freeze() is called once before the guest
-// runs, after which the mapping tables are immutable and read locklessly from
-// every vCPU thread.
+// runs. It sorts the mapping tables by start address so every trapped access is
+// resolved with a binary search over disjoint ranges (the sorted range-map
+// cloud-hypervisor and Firecracker use). After freeze() the tables are immutable
+// and read locklessly from every vCPU thread.
 class DeviceBus final : public GuestIoDispatcher {
 public:
     void registerIoDevice(std::uint16_t firstPort, std::uint16_t lastPort, IoDevice& device);

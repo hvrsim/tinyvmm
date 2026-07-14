@@ -15,8 +15,13 @@
 #endif
 #include <windows.h>
 
+// WinHvPlatform.h and WinHvEmulation.h depend on <windows.h> and on each other's
+// declaration order, so they must not be alphabetically reordered by the include
+// sorter.
+// clang-format off
 #include <WinHvPlatform.h>
 #include <WinHvEmulation.h>
+// clang-format on
 
 namespace tinyvmm {
 

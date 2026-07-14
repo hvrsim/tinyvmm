@@ -3,6 +3,7 @@
 #include "core/Device.h"
 #include "platform/Logging.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace tinyvmm {
@@ -23,24 +24,43 @@ void DeviceBus::registerMmioDevice(std::uint64_t base, std::uint64_t size, MmioD
 
 void DeviceBus::freeze()
 {
+    // Sort both tables by start address so a trapped access can be resolved with
+    // a binary search instead of a linear scan. The registered ranges are
+    // disjoint — each device owns a distinct port or physical-address window — so
+    // the last range starting at or before the target is the only one that can
+    // contain it. This is the sorted range-map that cloud-hypervisor and
+    // Firecracker use for their device bus, laid out contiguously for cache
+    // friendliness rather than in a node-based tree.
+    std::sort(m_ioMappings.begin(), m_ioMappings.end(),
+        [](const IoMapping& a, const IoMapping& b) { return a.firstPort < b.firstPort; });
+    std::sort(m_mmioMappings.begin(), m_mmioMappings.end(),
+        [](const MmioMapping& a, const MmioMapping& b) { return a.base < b.base; });
     m_frozen.store(true, std::memory_order_release);
 }
 
 IoDevice* DeviceBus::deviceForPort(std::uint16_t port) const
 {
-    for (const auto& mapping : m_ioMappings) {
-        if (port >= mapping.firstPort && port <= mapping.lastPort)
-            return mapping.device;
-    }
+    // Find the first range that starts strictly after the port, step back to the
+    // only candidate, and confirm the port falls within it.
+    const auto candidate = std::upper_bound(m_ioMappings.begin(), m_ioMappings.end(), port,
+        [](std::uint16_t value, const IoMapping& mapping) { return value < mapping.firstPort; });
+    if (candidate == m_ioMappings.begin())
+        return nullptr;
+    const IoMapping& mapping = *(candidate - 1);
+    if (port <= mapping.lastPort)
+        return mapping.device;
     return nullptr;
 }
 
 const DeviceBus::MmioMapping* DeviceBus::mappingForAddress(std::uint64_t address) const
 {
-    for (const auto& mapping : m_mmioMappings) {
-        if (address >= mapping.base && address < mapping.base + mapping.size)
-            return &mapping;
-    }
+    const auto candidate = std::upper_bound(m_mmioMappings.begin(), m_mmioMappings.end(), address,
+        [](std::uint64_t value, const MmioMapping& mapping) { return value < mapping.base; });
+    if (candidate == m_mmioMappings.begin())
+        return nullptr;
+    const MmioMapping& mapping = *(candidate - 1);
+    if (address < mapping.base + mapping.size)
+        return &mapping;
     return nullptr;
 }
 
