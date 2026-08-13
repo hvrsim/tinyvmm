@@ -49,6 +49,7 @@ private:
         std::vector<NetSegment> txSegments; // Reused gather list (held under the TX queue lock).
         std::atomic_bool vhostActive { false };
         std::atomic_bool vhostUnavailable { false };
+        bool backendActive { true };
     };
 
     [[nodiscard]] std::uint16_t receiveQueueIndex(std::uint16_t pair) const { return static_cast<std::uint16_t>(2 * pair); }
@@ -66,6 +67,7 @@ private:
     void processQueue(std::uint16_t queueIndex, VirtQueue& queue) override;
 
     void receiveLoop(std::uint16_t pair);
+    void startReceiveLoop(std::uint16_t pair);
     void stopReceiveLoops();
     void dropVhostOffload();
     void processTransmitQueue(std::uint16_t pair, VirtQueue& queue);

@@ -96,7 +96,7 @@ VirtioPciDevice::VirtioPciDevice(const VirtioPciDeviceConfig& config, std::span<
     : m_guestRam(guestRam)
     , m_configSpace(PciVendorId, static_cast<std::uint16_t>(ModernDeviceIdBase + config.virtioDeviceId))
     , m_msi(msi)
-    , m_deviceFeatures(config.deviceFeatures | VirtioFeature::ModernRing)
+    , m_deviceFeatures(config.deviceFeatures | config.transportFeatures)
     , m_events(events)
 {
     m_configSpace.setRevisionId(1);

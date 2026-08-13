@@ -38,7 +38,6 @@ namespace {
     constexpr std::uint64_t FeatureMq = std::uint64_t { 1 } << 22;
     constexpr std::uint64_t FeatureCtrlMacAddr = std::uint64_t { 1 } << 23;
     constexpr std::uint64_t FeatureGuestHdrLen = std::uint64_t { 1 } << 59;
-    constexpr std::uint64_t VhostNetFeatureVirtioNetHdr = std::uint64_t { 1 } << 27;
 
     constexpr std::uint8_t CtrlClassRx = 0;
     constexpr std::uint8_t CtrlClassMac = 1;
@@ -68,6 +67,8 @@ namespace {
     constexpr std::uint64_t OffloadFeatures = FeatureCsum | FeatureGuestCsum
         | FeatureGuestTso4 | FeatureGuestTso6 | FeatureGuestEcn
         | FeatureHostTso4 | FeatureHostTso6 | FeatureHostEcn | FeatureGuestHdrLen;
+    constexpr std::uint64_t VhostTransportFeatures = VirtioFeature::Version1
+        | VirtioFeature::IndirectDesc | VirtioFeature::EventIdx;
 
     constexpr std::size_t BaseHeaderSize = 10;
     constexpr std::size_t MergeableHeaderSize = 12;
@@ -81,10 +82,11 @@ namespace {
         });
     }
 
-    VirtioPciDeviceConfig virtioNetConfig(std::uint16_t queuePairs, const std::vector<std::unique_ptr<NetworkBackend>>& backends)
+    VirtioPciDeviceConfig virtioNetConfig(std::uint16_t queuePairs,
+        const std::vector<std::unique_ptr<NetworkBackend>>& backends, bool vhostOffload)
     {
         const std::uint64_t features = BaseDeviceFeatures
-            | (allBackendsSupportOffloads(backends) ? OffloadFeatures : 0)
+            | (!vhostOffload && allBackendsSupportOffloads(backends) ? OffloadFeatures : 0)
             | (queuePairs > 1 ? FeatureMq : 0);
         return {
             .virtioDeviceId = VirtioNet::VirtioDeviceId,
@@ -94,6 +96,7 @@ namespace {
             .queueCount = static_cast<std::uint16_t>(2 * queuePairs + 1),
             .queueSize = VirtioNet::QueueSize,
             .deviceFeatures = features,
+            .transportFeatures = vhostOffload ? VhostTransportFeatures : VirtioFeature::ModernRing,
             .deviceConfigSize = NetConfigSize,
         };
     }
@@ -103,7 +106,7 @@ namespace {
 VirtioNet::VirtioNet(std::vector<std::unique_ptr<NetworkBackend>> backends, std::uint16_t queuePairs,
     std::span<std::uint8_t> guestRam, MsiController* msi, EventController* events, bool vhostOffload,
     std::array<std::uint8_t, 6> mac)
-    : VirtioPciDevice(virtioNetConfig(queuePairs ? queuePairs : 1, backends), guestRam, msi, events)
+    : VirtioPciDevice(virtioNetConfig(queuePairs ? queuePairs : 1, backends, vhostOffload), guestRam, msi, events)
     , m_events(events)
     , m_vhostOffload(vhostOffload)
     , m_queuePairs(queuePairs ? queuePairs : 1)
@@ -122,10 +125,6 @@ VirtioNet::VirtioNet(std::vector<std::unique_ptr<NetworkBackend>> backends, std:
     }
     m_vhost.resize(m_queuePairs);
 
-    // Per the spec the device starts single-queue; the guest scales up via the
-    // control queue, so detach every TAP queue but the first until then.
-    for (std::uint16_t i = 1; i < m_queuePairs; ++i)
-        m_pairs[i]->backend->setQueueActive(false);
     m_activePairs = 1;
     m_backendHeaderSize = m_pairs.front()->backend->virtioNetHeaderSize();
 
@@ -138,8 +137,21 @@ VirtioNet::VirtioNet(std::vector<std::unique_ptr<NetworkBackend>> backends, std:
             ? "eligible"
             : "unavailable");
 
-    for (std::uint16_t i = 0; i < m_queuePairs; ++i)
-        m_pairs[i]->receiveThread = std::thread(&VirtioNet::receiveLoop, this, i);
+    const bool vhostEligible = m_vhostOffload && m_events && m_backendHeaderSize == ModernHeaderSize
+        && std::ranges::all_of(m_pairs, [](const std::unique_ptr<QueuePair>& pair) {
+               return pair->backend->supportsKernelOffload();
+           });
+    if (vhostEligible) {
+        for (std::uint16_t i = 1; i < m_queuePairs; ++i) {
+            if (!m_pairs[i]->backend->setQueueActive(false))
+                throw std::runtime_error("virtio-net could not detach an inactive TAP queue");
+            m_pairs[i]->backendActive = false;
+        }
+    }
+    if (!vhostEligible) {
+        for (std::uint16_t i = 0; i < m_queuePairs; ++i)
+            startReceiveLoop(i);
+    }
 }
 
 VirtioNet::~VirtioNet()
@@ -321,6 +333,13 @@ void VirtioNet::receiveLoop(std::uint16_t pair)
     }
 }
 
+void VirtioNet::startReceiveLoop(std::uint16_t pair)
+{
+    if (pair >= m_pairs.size() || m_pairs[pair]->receiveThread.joinable())
+        return;
+    m_pairs[pair]->receiveThread = std::thread(&VirtioNet::receiveLoop, this, pair);
+}
+
 void VirtioNet::stopReceiveLoops()
 {
     m_stopReceiveThreads.store(true, std::memory_order_release);
@@ -338,13 +357,8 @@ void VirtioNet::stopReceiveLoops()
 
 void VirtioNet::dropVhostOffload()
 {
-    for (std::uint16_t pair = 0; pair < m_vhost.size(); ++pair) {
-        if (m_vhost[pair])
-            m_vhost[pair]->shutdown();
-        m_vhost[pair].reset();
-        if (pair < m_pairs.size())
-            m_pairs[pair]->vhostActive.store(false, std::memory_order_release);
-    }
+    for (std::uint16_t pair = 0; pair < m_vhost.size(); ++pair)
+        stopVhost(pair);
 }
 
 void VirtioNet::buildWritableSegments(const VirtQueueRequest& request, std::vector<NetSegment>& segments) const
@@ -457,23 +471,30 @@ void VirtioNet::setActiveQueuePairs(std::uint16_t pairs)
     if (target == m_activePairs)
         return;
 
-    if (target > m_activePairs) {
-        for (std::uint16_t i = m_activePairs; i < target; ++i)
-            m_pairs[i]->backend->setQueueActive(true);
-    } else {
+    if (target < m_activePairs) {
         for (std::uint16_t i = target; i < m_activePairs; ++i)
-            m_pairs[i]->backend->setQueueActive(false);
+            stopVhost(i);
     }
     m_activePairs = target;
 }
 
 void VirtioNet::tryStartVhost(std::uint16_t pair)
 {
-    if (!m_vhostOffload || !m_events || pair >= m_pairs.size() || m_vhost[pair])
+    if (!m_vhostOffload || !m_events || pair >= m_pairs.size())
         return;
     QueuePair& queuePair = *m_pairs[pair];
-    if (queuePair.vhostUnavailable.load(std::memory_order_acquire))
+    std::lock_guard pairLock(queuePair.mutex);
+    if (m_vhost[pair])
         return;
+    if (queuePair.vhostUnavailable.load(std::memory_order_acquire)) {
+        if (!queuePair.backendActive) {
+            if (!queuePair.backend->setQueueActive(true))
+                return;
+            queuePair.backendActive = true;
+        }
+        startReceiveLoop(pair);
+        return;
+    }
     if (!queuePair.backend->supportsKernelOffload() || m_backendHeaderSize != ModernHeaderSize)
         return;
 
@@ -489,7 +510,7 @@ void VirtioNet::tryStartVhost(std::uint16_t pair)
 
     VhostNetConfig config;
     config.guestRam = guestRam();
-    config.features = driverFeatures() | VhostNetFeatureVirtioNetHdr;
+    config.features = driverFeatures();
     config.events = m_events;
     config.queues.reserve(2);
 
@@ -499,7 +520,7 @@ void VirtioNet::tryStartVhost(std::uint16_t pair)
             || virtQueue.driverArea() == 0 || virtQueue.deviceArea() == 0)
             return false;
         config.queues.push_back({
-            .index = queueIndex,
+            .index = static_cast<std::uint32_t>(config.queues.size()),
             .size = virtQueue.size(),
             .packed = virtQueue.packed(),
             .descriptorArea = virtQueue.descriptorArea(),
@@ -517,6 +538,13 @@ void VirtioNet::tryStartVhost(std::uint16_t pair)
     if (!appendQueue(rxIndex, *rxMsi) || !appendQueue(txIndex, *txMsi))
         return;
 
+    if (!queuePair.backendActive) {
+        if (!queuePair.backend->setQueueActive(true)) {
+            queuePair.vhostUnavailable.store(true, std::memory_order_release);
+            return;
+        }
+        queuePair.backendActive = true;
+    }
     queuePair.vhostActive.store(true, std::memory_order_release);
     queuePair.bufferPosted.notify_one();
     std::unique_ptr<VhostNetAccelerator> accelerator;
@@ -530,6 +558,7 @@ void VirtioNet::tryStartVhost(std::uint16_t pair)
         queuePair.vhostActive.store(false, std::memory_order_release);
         queuePair.bufferPosted.notify_one();
         queuePair.vhostUnavailable.store(true, std::memory_order_release);
+        startReceiveLoop(pair);
         return;
     }
 
@@ -541,9 +570,15 @@ void VirtioNet::stopVhost(std::uint16_t pair)
 {
     if (pair >= m_pairs.size())
         return;
+    QueuePair& queuePair = *m_pairs[pair];
+    std::lock_guard pairLock(queuePair.mutex);
     m_vhost[pair].reset();
-    m_pairs[pair]->vhostActive.store(false, std::memory_order_release);
-    m_pairs[pair]->bufferPosted.notify_one();
+    queuePair.vhostActive.store(false, std::memory_order_release);
+    if (pair != 0 && queuePair.backendActive) {
+        static_cast<void>(queuePair.backend->setQueueActive(false));
+        queuePair.backendActive = false;
+    }
+    queuePair.bufferPosted.notify_one();
 }
 
 bool VirtioNet::handleControlCommand(VirtQueue& virtQueue, const VirtQueueRequest& request)

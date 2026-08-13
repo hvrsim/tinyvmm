@@ -117,6 +117,53 @@ int IoUring::writev(std::uint64_t offset, std::span<const iovec> buffers)
     return submitReadWrite(IORING_OP_WRITEV, offset, buffers);
 }
 
+int IoUring::poll(std::uint32_t events, int timeoutMilliseconds)
+{
+    io_uring_sqe* pollSqe = static_cast<io_uring_sqe*>(prepareSqe());
+    io_uring_sqe* timeoutSqe = static_cast<io_uring_sqe*>(prepareSqe());
+    if (!pollSqe || !timeoutSqe)
+        return -EBUSY;
+
+    __kernel_timespec timeout {
+        .tv_sec = timeoutMilliseconds / 1000,
+        .tv_nsec = static_cast<long long>(timeoutMilliseconds % 1000) * 1'000'000,
+    };
+
+    pollSqe->opcode = IORING_OP_POLL_ADD;
+    pollSqe->flags = static_cast<std::uint8_t>((m_fixedFile ? IOSQE_FIXED_FILE : 0) | IOSQE_IO_LINK);
+    pollSqe->fd = m_fd;
+    pollSqe->poll_events = static_cast<std::uint16_t>(events);
+    pollSqe->user_data = 1;
+
+    timeoutSqe->opcode = IORING_OP_LINK_TIMEOUT;
+    timeoutSqe->addr = reinterpret_cast<std::uintptr_t>(&timeout);
+    timeoutSqe->len = 1;
+    timeoutSqe->user_data = 2;
+
+    if (ioUringEnter(m_ringFd, 2, 1) < 0)
+        return -errno;
+
+    int pollResult = -ECANCELED;
+    unsigned completed = 0;
+    while (completed < 2) {
+        const std::uint32_t head = std::atomic_ref(*m_cqHead).load(std::memory_order_acquire);
+        const std::uint32_t tail = std::atomic_ref(*m_cqTail).load(std::memory_order_acquire);
+        if (head == tail) {
+            if (ioUringEnter(m_ringFd, 0, 1) < 0)
+                return -errno;
+            continue;
+        }
+
+        const auto* cqes = static_cast<const io_uring_cqe*>(m_cqes);
+        const io_uring_cqe& cqe = cqes[head & *m_cqRingMask];
+        if (cqe.user_data == 1)
+            pollResult = cqe.res;
+        std::atomic_ref(*m_cqHead).store(head + 1, std::memory_order_release);
+        ++completed;
+    }
+    return pollResult == -ECANCELED ? 0 : pollResult;
+}
+
 int IoUring::fsyncData()
 {
     io_uring_sqe* sqe = static_cast<io_uring_sqe*>(prepareSqe());

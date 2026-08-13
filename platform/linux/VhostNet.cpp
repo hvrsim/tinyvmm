@@ -31,6 +31,14 @@ namespace {
     constexpr std::uint64_t VirtioFeatureRingPacked = std::uint64_t { 1 } << 34;
     constexpr std::uint64_t VirtioFeatureNotificationData = std::uint64_t { 1 } << 38;
     constexpr std::uint64_t VirtioFeatureRingReset = std::uint64_t { 1 } << 40;
+    constexpr std::uint64_t VirtioNetFeatureMac = std::uint64_t { 1 } << 5;
+    constexpr std::uint64_t VirtioNetFeatureStatus = std::uint64_t { 1 } << 16;
+    constexpr std::uint64_t VirtioNetFeatureCtrlVq = std::uint64_t { 1 } << 17;
+    constexpr std::uint64_t VirtioNetFeatureCtrlRx = std::uint64_t { 1 } << 18;
+    constexpr std::uint64_t VirtioNetFeatureCtrlVlan = std::uint64_t { 1 } << 19;
+    constexpr std::uint64_t VirtioNetFeatureGuestAnnounce = std::uint64_t { 1 } << 21;
+    constexpr std::uint64_t VirtioNetFeatureMq = std::uint64_t { 1 } << 22;
+    constexpr std::uint64_t VirtioNetFeatureCtrlMacAddress = std::uint64_t { 1 } << 23;
 
     [[noreturn]] void throwErrno(const char* what)
     {
@@ -140,19 +148,11 @@ namespace {
 
         void shutdown() override
         {
-            for (std::unique_ptr<EventRegistration>& registration : m_ioevents) {
-                if (registration)
-                    registration->dismiss();
-            }
-            for (std::unique_ptr<EventRegistration>& registration : m_irqevents) {
-                if (registration)
-                    registration->dismiss();
-            }
             m_ioevents.clear();
             m_irqevents.clear();
             m_kicks.clear();
             m_calls.clear();
-            static_cast<void>(m_fd.release());
+            m_fd = UniqueFd {};
         }
 
     private:
@@ -175,12 +175,15 @@ namespace {
         {
             std::uint64_t supported = 0;
             checkedIoctl(fd, VHOST_GET_FEATURES, &supported, "VHOST_GET_FEATURES");
-            constexpr std::uint64_t TinyvmmHandledTransportFeatures = VirtioFeatureNotificationData | VirtioFeatureRingReset;
-            if ((requested & ~(supported | TinyvmmHandledTransportFeatures)) != 0
+            constexpr std::uint64_t UserspaceFeatures = VirtioFeatureNotificationData | VirtioFeatureRingReset
+                | VirtioNetFeatureMac | VirtioNetFeatureStatus | VirtioNetFeatureCtrlVq
+                | VirtioNetFeatureCtrlRx | VirtioNetFeatureCtrlVlan | VirtioNetFeatureGuestAnnounce
+                | VirtioNetFeatureMq | VirtioNetFeatureCtrlMacAddress;
+            if ((requested & ~(supported | UserspaceFeatures)) != 0
                 || (requested & VirtioFeatureVersion1) == 0)
                 throw std::runtime_error("vhost-net does not support the negotiated virtio-net features");
-            const std::uint64_t features = requested & supported;
-            checkedIoctl(fd, VHOST_SET_FEATURES, const_cast<std::uint64_t*>(&features), "VHOST_SET_FEATURES");
+            std::uint64_t features = requested & supported;
+            checkedIoctl(fd, VHOST_SET_FEATURES, &features, "VHOST_SET_FEATURES");
         }
 
         void configureQueue(int fd, const VhostNetConfig& config, const VhostNetQueueConfig& queue)

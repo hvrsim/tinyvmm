@@ -23,6 +23,7 @@ public:
 
     [[nodiscard]] int readv(std::uint64_t offset, std::span<const iovec> buffers);
     [[nodiscard]] int writev(std::uint64_t offset, std::span<const iovec> buffers);
+    [[nodiscard]] int poll(std::uint32_t events, int timeoutMilliseconds);
     [[nodiscard]] int fsyncData();
     void cancel();
 

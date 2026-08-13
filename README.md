@@ -24,7 +24,7 @@ deliberately minimal, chipset-free substrate:
   available, falling back to positioned file I/O otherwise.
 - Two interchangeable **virtio-net** backends behind one seam on Linux: a
   high-performance **multiqueue TAP** device (zero-copy to the kernel, with
-  io_uring-backed packet I/O when available and `/dev/vhost-net` offload through
+  io_uring readiness, vectored packet I/O, and `/dev/vhost-net` offload through
   KVM ioeventfd/irqfd when the guest programs compatible split rings) and a
   portable **userspace NAT engine** (`core/net`) that reverse-engineers the
   guest's frames onto ordinary host sockets, so the guest reaches the network
@@ -59,9 +59,9 @@ depends on both.
   (`GuestMemory`), console I/O (`Console`/`ConsoleStream`/`ConsoleHost`), logging,
   the block backend (`BlockDevice` + `createBlockDevice`, the io_uring / IO Ring
   seam) and the network seam (`NetworkBackend`): the multiqueue-TAP backend
-  (`net/TapNetworkBackend`) and the host-socket reactor (`net/HostSocket`) the
+  (`TapNetworkBackend`) and the host-socket reactor (`HostSocket`) the
   userspace engine drives.
-- `scripts/` — helpers to generate bootable test artifacts.
+- `scripts/` — the TAP/iperf3 network stress-test harness.
 
 ## Building
 
@@ -83,18 +83,12 @@ group) or Windows Hypervisor Platform enabled on x86-64 Windows.
 > Storage is now exposed as **virtio-scsi**. `rust-hypervisor-firmware` speaks
 > only virtio-blk, so it no longer enumerates the boot disk; use a virtio-scsi
 > aware payload (a Linux PVH kernel, or an EDK2/OVMF build that includes
-> `VirtioScsiDxe`). The firmware-loading and disk-building mechanics below are
-> otherwise unchanged.
+> `VirtioScsiDxe`).
+
+Supply a PVH-capable firmware image and a virtio-scsi boot disk, then configure
+them directly:
 
 ```sh
-# Build a GPT disk whose EFI System Partition holds a tiny BOOTX64.EFI.
-# Requires: dosfstools, mtools, gdisk, python3.
-scripts/make-boot-disk.sh boot.img
-
-# Fetch a PVH firmware that loads UEFI apps (cloud-hypervisor rust-hypervisor-firmware).
-curl -L -o hypervisor-fw \
-  https://github.com/cloud-hypervisor/rust-hypervisor-firmware/releases/download/0.5.0/hypervisor-fw
-
 cat > config.ini <<'EOF'
 [system]
 firmware-path = "hypervisor-fw"
@@ -111,19 +105,6 @@ EOF
 
 ./build/tinyvmm --config config.ini   # prints "EFI OK" over serial
 ```
-
-To use Cloud Hypervisor's prebuilt EDK2 CloudHv OVMF release instead of
-`rust-hypervisor-firmware`:
-
-```sh
-scripts/fetch-cloudhv-ovmf.sh --output CLOUDHV.fd
-# Then set system.firmware-path = "CLOUDHV.fd" in config.ini.
-./build/tinyvmm --config config.ini
-```
-
-The script downloads `CLOUDHV.fd` from the `cloud-hypervisor/edk2`
-`ch-1e1b96f126` release and verifies its SHA-256 digest before copying it into
-place.
 
 Console output is configured with `[serial.N]` sections. `output = "stdio"`
 uses the terminal; any other value is a path to a log file or FIFO:
@@ -143,21 +124,6 @@ guest console traffic. To keep logs, route them to a distinct output:
 enabled = true
 output = "tinyvmm.log"
 level = "warn"
-```
-
-Or PVH-boot a tiny serial stub directly, with no firmware or disk:
-
-```sh
-scripts/make-pvh-stub.py pvh-stub.elf
-cat > pvh-stub.ini <<'EOF'
-[boot]
-kernel = "pvh-stub.elf"
-
-[serial.0]
-enabled = true
-output = "stdio"
-EOF
-./build/tinyvmm --config pvh-stub.ini                    # prints "PVH OK"
 ```
 
 ## Direct-booting a Linux kernel with an initramfs
@@ -235,6 +201,24 @@ either mode. `[logging]` accepts `enabled`, `output`, and `level` (`info`,
 devices. Enabled serial ports and logging must each use a unique output.
 `boot.cmdline` can be either raw kernel command-line text or a path to a text
 file.
+
+## Testing TAP networking
+
+On Linux, install `iproute2`, `iperf3`, and `tcpdump`, then run:
+
+```sh
+scripts/test-network.sh
+```
+
+The script creates a multiqueue TAP device, assigns the host endpoint, starts an
+`iperf3` server in the background with its output discarded, and prints the
+matching tinyvmm configuration and guest commands. It enables vhost-net and then
+runs `tcpdump` in the foreground. Press Ctrl-C to stop the capture, server, and
+TAP device.
+
+The TAP name can be passed as the first argument. Host/guest addresses, port,
+duration, and parallel stream count can be overridden with `HOST_CIDR`,
+`GUEST_CIDR`, `IPERF_PORT`, `TEST_SECONDS`, and `PARALLEL_STREAMS`.
 
 ## Contributing
 

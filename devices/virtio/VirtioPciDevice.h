@@ -26,6 +26,7 @@ struct VirtioPciDeviceConfig {
     std::uint16_t queueCount { 1 };
     std::uint16_t queueSize { 256 };
     std::uint64_t deviceFeatures { 0 };
+    std::uint64_t transportFeatures { VirtioFeature::ModernRing };
     std::uint32_t deviceConfigSize { 0x1000 };
 };
 

@@ -50,10 +50,13 @@ public:
     [[nodiscard]] virtual std::size_t readv(std::span<const NetSegment> segments) = 0;
     [[nodiscard]] virtual bool writev(std::span<const NetSegment> segments) = 0;
 
-    // Enable or disable this backend's queue in the underlying device. For a
-    // multiqueue TAP this attaches/detaches the queue so the kernel only hashes
-    // packets to queues the guest has brought up. The default is a no-op.
-    virtual void setQueueActive(bool active) { static_cast<void>(active); }
+    // Attach or detach a concrete host queue. Multiqueue TAP uses this to keep
+    // kernel steering aligned with queues that have a vhost or userspace owner.
+    [[nodiscard]] virtual bool setQueueActive(bool active)
+    {
+        static_cast<void>(active);
+        return true;
+    }
 
     // Request that any blocking waits wake and fail/drain quickly during device
     // teardown. The default is a no-op for purely userspace backends.

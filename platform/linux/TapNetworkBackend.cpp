@@ -33,6 +33,7 @@ namespace tinyvmm {
 namespace {
 
     constexpr std::uint16_t VnetHeaderSize = 12;
+    constexpr std::uint64_t CurrentFileOffset = std::numeric_limits<std::uint64_t>::max();
 
     [[noreturn]] void throwErrno(const char* what)
     {
@@ -58,7 +59,7 @@ namespace {
 
     [[nodiscard]] bool isIoUringUnsupported(int error)
     {
-        return error == ENOSYS || error == EOPNOTSUPP || error == EBADF;
+        return error == EINVAL || error == ENOSYS || error == EOPNOTSUPP || error == EBADF;
     }
 
     // Opens one TAP queue on /dev/net/tun and configures the vnet header and
@@ -114,11 +115,11 @@ namespace {
 
         ~TapNetworkBackend() override
         {
+            shutdown();
             {
                 std::lock_guard lock(m_ringMutex);
                 m_rings.clear();
             }
-            shutdown();
             if (m_wakeFd >= 0)
                 ::close(m_wakeFd);
         }
@@ -130,10 +131,31 @@ namespace {
         [[nodiscard]] bool supportsKernelOffload() const override { return true; }
         [[nodiscard]] bool supportsVirtioNetOffloads() const override { return true; }
 
+        bool setQueueActive(bool active) override
+        {
+            if (m_fd < 0)
+                return false;
+            ifreq request {};
+            request.ifr_flags = static_cast<short>(active ? IFF_ATTACH_QUEUE : IFF_DETACH_QUEUE);
+            return ::ioctl(m_fd, TUNSETQUEUE, &request) == 0;
+        }
+
         void waitReadable(int timeoutMilliseconds) override
         {
             if (m_shutdown.load(std::memory_order_acquire))
                 return;
+
+            if (m_useIoUring.load(std::memory_order_acquire)) {
+                try {
+                    const int result = ringForThread()->poll(POLLIN, timeoutMilliseconds);
+                    if (result >= 0)
+                        return;
+                    if (isIoUringUnsupported(-result))
+                        m_useIoUring.store(false, std::memory_order_release);
+                } catch (const std::runtime_error&) {
+                    m_useIoUring.store(false, std::memory_order_release);
+                }
+            }
 
             std::array<pollfd, 2> descriptors {
                 pollfd {
@@ -151,17 +173,6 @@ namespace {
             do {
                 result = ::poll(descriptors.data(), m_wakeFd >= 0 ? 2 : 1, timeoutMilliseconds);
             } while (result < 0 && errno == EINTR);
-        }
-
-        void setQueueActive(bool active) override
-        {
-            if (m_fd < 0)
-                return;
-            // Best-effort: detaching a queue stops the kernel hashing flows to it.
-            // Queue 0 is never detached, so a transient failure is non-fatal.
-            ifreq request {};
-            request.ifr_flags = static_cast<short>(active ? IFF_ATTACH_QUEUE : IFF_DETACH_QUEUE);
-            static_cast<void>(::ioctl(m_fd, TUNSETQUEUE, &request));
         }
 
         void shutdown() override
@@ -190,9 +201,6 @@ namespace {
         {
             if (packet.empty() || m_shutdown.load(std::memory_order_acquire))
                 return 0;
-            std::array<iovec, 1> iov { iovec { packet.data(), packet.size() } };
-            if (const std::optional<std::size_t> moved = readWithIoUring(iov))
-                return *moved;
 
             ssize_t result = 0;
             do {
@@ -237,8 +245,6 @@ namespace {
             const int count = buildIovecs(segments);
             if (count == 0)
                 return 0;
-            if (const std::optional<std::size_t> moved = readWithIoUring({ iovecStorage(), static_cast<std::size_t>(count) }))
-                return *moved;
 
             ssize_t result = 0;
             do {
@@ -310,7 +316,7 @@ namespace {
             if (auto ring = weakRing.lock())
                 return ring;
 
-            auto ring = std::make_shared<IoUring>(m_fd);
+            auto ring = std::make_shared<IoUring>(m_fd, 8, false);
             {
                 std::lock_guard lock(m_ringMutex);
                 m_rings.push_back(ring);
@@ -319,35 +325,12 @@ namespace {
             return ring;
         }
 
-        [[nodiscard]] std::optional<std::size_t> readWithIoUring(std::span<const iovec> buffers)
-        {
-            if (!m_useIoUring.load(std::memory_order_acquire))
-                return std::nullopt;
-            try {
-                const int result = ringForThread()->readv(0, buffers);
-                if (result >= 0)
-                    return static_cast<std::size_t>(result);
-
-                const int error = -result;
-                if (isReadTransient(error))
-                    return 0;
-                if (isIoUringUnsupported(error)) {
-                    m_useIoUring.store(false, std::memory_order_release);
-                    return std::nullopt;
-                }
-                throwError(error, "io_uring readv(TAP)");
-            } catch (const std::runtime_error&) {
-                m_useIoUring.store(false, std::memory_order_release);
-                return std::nullopt;
-            }
-        }
-
         [[nodiscard]] std::optional<bool> writeWithIoUring(std::span<const iovec> buffers, std::size_t total)
         {
             if (!m_useIoUring.load(std::memory_order_acquire))
                 return std::nullopt;
             try {
-                const int result = ringForThread()->writev(0, buffers);
+                const int result = ringForThread()->writev(CurrentFileOffset, buffers);
                 if (result >= 0)
                     return static_cast<std::size_t>(result) == total;
 
